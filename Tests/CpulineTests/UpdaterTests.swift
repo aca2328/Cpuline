@@ -3,10 +3,11 @@ import Testing
 @testable import Cpuline
 
 struct UpdaterTests {
-    private func json(tag: String, asset: String = "Cpuline.zip", url: String? = nil) -> Data {
-        let link = url ?? "https://github.com/aca2328/Cpuline/releases/download/\(tag)/\(asset)"
+    private func json(tag: String, asset: String = "Cpuline.zip", link: String? = nil, url: String? = nil) -> Data {
+        let link = link ?? "https://github.com/aca2328/Cpuline/releases/download/\(tag)/\(asset)"
+        let url = url ?? "https://api.github.com/repos/aca2328/Cpuline/releases/assets/714642952"
         return Data("""
-        {"tag_name":"\(tag)","draft":false,"assets":[{"name":"\(asset)","browser_download_url":"\(link)"}]}
+        {"tag_name":"\(tag)","draft":false,"assets":[{"name":"\(asset)","browser_download_url":"\(link)","url":"\(url)"}]}
         """.utf8)
     }
 
@@ -14,6 +15,8 @@ struct UpdaterTests {
         let release = Updater.parseRelease(json(tag: "v1.0.100"))
         #expect(release?.build == 100)
         #expect(release?.version == "v1.0.100")
+        #expect(release?.downloadURL == "https://github.com/aca2328/Cpuline/releases/download/v1.0.100/Cpuline.zip")
+        #expect(release?.apiDownloadURL == "https://api.github.com/repos/aca2328/Cpuline/releases/assets/714642952")
     }
 
     @Test func rejectsReleaseWithOtherAssetName() {
@@ -26,8 +29,12 @@ struct UpdaterTests {
     }
 
     @Test func rejectsDownloadsFromElsewhere() {
+        #expect(Updater.parseRelease(json(tag: "v1.0.100", link: "https://example.com/Cpuline.zip")) == nil)
+        #expect(Updater.parseRelease(json(tag: "v1.0.100", link: "https://github.com/someone/Cpuline/releases/download/v1.0.100/Cpuline.zip")) == nil)
         #expect(Updater.parseRelease(json(tag: "v1.0.100", url: "https://example.com/Cpuline.zip")) == nil)
-        #expect(Updater.parseRelease(json(tag: "v1.0.100", url: "https://github.com/someone/Cpuline/releases/download/v1.0.100/Cpuline.zip")) == nil)
+        #expect(Updater.parseRelease(json(tag: "v1.0.100", url: "https://api.github.com/repos/someone/Cpuline/releases/assets/714642952")) == nil)
+        #expect(Updater.parseRelease(json(tag: "v1.0.100", url: "https://api.github.com/repos/aca2328/Cpuline/releases/assets/")) == nil)
+        #expect(Updater.parseRelease(json(tag: "v1.0.100", url: "https://api.github.com/repos/aca2328/Cpuline/releases/assets/7/../../x")) == nil)
     }
 
     @Test func rejectsInvalidJSON() {
