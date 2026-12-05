@@ -103,6 +103,7 @@ enum Updater {
     struct Release: Equatable, Sendable {
         let build: Int
         let downloadURL: String
+        let apiDownloadURL: String
         var version: String { "v1.0.\(build)" }
     }
 
@@ -113,12 +114,14 @@ enum Updater {
 
     static let releasePageURL = URL(string: "https://github.com/aca2328/Cpuline/releases/latest")!
     private static let apiURL = "https://api.github.com/repos/aca2328/Cpuline/releases/latest"
+    private static let assetURLPrefix = "https://api.github.com/repos/aca2328/Cpuline/releases/assets/"
     private static let appName = "Cpuline.app"
 
     private struct Payload: Decodable {
         struct Asset: Decodable {
             let name: String
             let browser_download_url: String
+            let url: String
         }
         let tag_name: String
         let assets: [Asset]
@@ -126,15 +129,20 @@ enum Updater {
 
     /// The release described by the GitHub API response, or nil unless it has
     /// a well-formed tag and a `Cpuline.zip` hosted in this repo's releases.
+    /// Keeps the API asset URL as a fallback: github.com's download front end
+    /// can fail (504) while the API works.
     static func parseRelease(_ data: Data) -> Release? {
         guard let payload = try? JSONDecoder().decode(Payload.self, from: data),
               payload.tag_name.hasPrefix("v1.0."),
               let build = Int(payload.tag_name.dropFirst("v1.0.".count)), build > 0,
               let asset = payload.assets.first(where: { $0.name == "Cpuline.zip" }),
-              asset.browser_download_url == "https://github.com/aca2328/Cpuline/releases/download/\(payload.tag_name)/Cpuline.zip" else {
+              asset.browser_download_url == "https://github.com/aca2328/Cpuline/releases/download/\(payload.tag_name)/Cpuline.zip",
+              asset.url.hasPrefix(assetURLPrefix),
+              case let id = asset.url.dropFirst(assetURLPrefix.count),
+              !id.isEmpty, id.allSatisfy({ ("0"..."9").contains($0) }) else {
             return nil
         }
-        return Release(build: build, downloadURL: asset.browser_download_url)
+        return Release(build: build, downloadURL: asset.browser_download_url, apiDownloadURL: asset.url)
     }
 
     static func fetchLatest() throws -> Release? {
@@ -159,7 +167,12 @@ enum Updater {
                                                   appropriateFor: bundleURL, create: true)
         do {
             let zip = staging.appendingPathComponent("Cpuline.zip")
-            try curl(release.downloadURL, to: zip, timeout: 300)
+            do {
+                try curl(release.downloadURL, to: zip, timeout: 300)
+            } catch {
+                // Without this header the API answers with the asset's JSON metadata.
+                try curl(release.apiDownloadURL, to: zip, timeout: 300, headers: ["Accept: application/octet-stream"])
+            }
             let app = try unpackAndVerify(zip: zip, into: staging, build: release.build)
             let swap = Process()
             swap.executableURL = URL(fileURLWithPath: "/bin/sh")
@@ -213,9 +226,10 @@ enum Updater {
     open "$current"
     """
 
-    private static func curl(_ url: String, to file: URL, timeout: TimeInterval) throws {
+    private static func curl(_ url: String, to file: URL, timeout: TimeInterval, headers: [String] = []) throws {
         try run("/usr/bin/curl", ["--fail", "--silent", "--show-error", "--location",
-                                  "--max-time", String(Int(timeout)), "--output", file.path, url],
+                                  "--max-time", String(Int(timeout)), "--output", file.path]
+                                  + headers.flatMap { ["--header", $0] } + [url],
                 timeout: timeout + 5)
     }
 
@@ -1967,6 +1981,7 @@ final class DashboardController: NSObject, NSApplicationDelegate, NSPopoverDeleg
     private var updateState = UpdateState.idle
     private var updateButton: NSButton!
     private var updateTimer: Timer?
+    private var updateRetryTimer: Timer?
 
     private var buildNumber: Int {
         // Inside a .app bundle (built by bundle.sh) the working directory isn't
@@ -2328,8 +2343,8 @@ final class DashboardController: NSObject, NSApplicationDelegate, NSPopoverDeleg
         NSApp.terminate(nil)
     }
 
-    /// Checks shortly after launch and then daily; a failed check changes
-    /// nothing. The timer's only idle cost is one wakeup a day.
+    /// Checks shortly after launch and then daily; a failed check is retried
+    /// hourly until one succeeds. Idle cost is one wakeup a day.
     private func startUpdateChecks() {
         DispatchQueue.main.asyncAfter(deadline: .now() + 5) { [weak self] in
             self?.checkForUpdates()
@@ -2343,14 +2358,27 @@ final class DashboardController: NSObject, NSApplicationDelegate, NSPopoverDeleg
 
     private func checkForUpdates() {
         guard updateState != .installing else { return }
+        updateRetryTimer?.invalidate()
+        updateRetryTimer = nil
         let currentBuild = buildNumber
         DispatchQueue.global(qos: .utility).async {
-            guard let latest = try? Updater.fetchLatest(), latest.build > currentBuild else { return }
+            let latest = try? Updater.fetchLatest()
             Task { @MainActor in
-                guard self.updateState != .installing else { return }
+                guard let latest else { return self.retryUpdateCheck() }
+                guard latest.build > currentBuild, self.updateState != .installing else { return }
                 self.setUpdateState(.available(latest))
             }
         }
+    }
+
+    /// Covers a check at login, before the network is up, or a GitHub outage,
+    /// which would otherwise wait for the next daily check.
+    private func retryUpdateCheck() {
+        let timer = Timer.scheduledTimer(withTimeInterval: 60 * 60, repeats: false) { [weak self] _ in
+            MainActor.assumeIsolated { self?.checkForUpdates() }
+        }
+        timer.tolerance = 5 * 60
+        updateRetryTimer = timer
     }
 
     @objc private func updateClicked() {
