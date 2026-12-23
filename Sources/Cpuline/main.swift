@@ -3,6 +3,7 @@ import AppKit
 import IOKit
 import ServiceManagement
 import Foundation
+import UniformTypeIdentifiers
 
 enum CommandResult {
     case success(String)
@@ -1760,6 +1761,16 @@ final class ProcessTableController: NSObject, NSOutlineViewDataSource, NSOutline
     /// Titles of the categories the user left open, kept across launches.
     private static let openCategoriesKey = "openCategories"
     private var openCategories = Set(UserDefaults.standard.stringArray(forKey: openCategoriesKey) ?? [])
+    /// Shows only matching processes. Every category opens so that matches
+    /// are visible, without changing which ones are remembered as open.
+    var filter = "" {
+        didSet {
+            guard filter != oldValue else { return }
+            closedWhileFiltering = []
+            reload()
+        }
+    }
+    private var closedWhileFiltering = Set<String>()
 
     override init() {
         super.init()
@@ -1801,7 +1812,7 @@ final class ProcessTableController: NSObject, NSOutlineViewDataSource, NSOutline
         // Reloading an outline view returns it to the top.
         let scrollOrigin = table.enclosingScrollView?.contentView.bounds.origin
 
-        groups = Self.grouped(rows, by: table.sortDescriptors.first).map { category, members in
+        groups = Self.grouped(Self.filtered(rows, by: filter), by: table.sortDescriptors.first).map { category, members in
             let group = groupItems[category.rawValue]
             group.rows = members.map { ProcessRowItem(process: $0, heat: Heat.score(of: $0, physicalMemory: physicalMemory)) }
             group.heat = Heat.score(of: members, coreCount: coreCount, physicalMemory: physicalMemory)
@@ -1811,8 +1822,11 @@ final class ProcessTableController: NSObject, NSOutlineViewDataSource, NSOutline
         // Categories start collapsed unless the user left them open, even in
         // an earlier launch. A category that empties and comes back is
         // collapsed by the table, so this reopens it too.
-        for group in groups where openCategories.contains(group.category.title) && !table.isItemExpanded(group) {
-            table.expandItem(group)
+        for group in groups {
+            let title = group.category.title
+            let isOpen = filter.isEmpty ? openCategories.contains(title) : !closedWhileFiltering.contains(title)
+            guard isOpen != table.isItemExpanded(group) else { continue }
+            if isOpen { table.expandItem(group) } else { table.collapseItem(group) }
         }
 
         let item: Any? = (selected as? ProcessGroupItem) ?? selectedPID.flatMap { pid in
@@ -1827,6 +1841,21 @@ final class ProcessTableController: NSObject, NSOutlineViewDataSource, NSOutline
         if let scrollOrigin, let scrollView = table.enclosingScrollView {
             scrollView.contentView.scroll(to: scrollOrigin)
             scrollView.reflectScrolledClipView(scrollView.contentView)
+        }
+    }
+
+    /// The listed processes in display order, including those in closed categories.
+    var exportTable: ExportTable {
+        ExportTable(processes: groups.flatMap { $0.rows.map(\.process) })
+    }
+
+    /// Matches part of the name, category or user, or a whole PID.
+    static func filtered(_ rows: [TopProcess], by filter: String) -> [TopProcess] {
+        guard !filter.isEmpty else { return rows }
+        return rows.filter { row in
+            row[.pid] == filter || [TopColumn.command, .category, .user].contains {
+                row[$0].localizedCaseInsensitiveContains(filter)
+            }
         }
     }
 
@@ -1891,6 +1920,10 @@ final class ProcessTableController: NSObject, NSOutlineViewDataSource, NSOutline
     private func rememberCategory(_ notification: Notification, isOpen: Bool) {
         guard let group = notification.userInfo?["NSObject"] as? ProcessGroupItem else { return }
         let title = group.category.title
+        guard filter.isEmpty else {
+            if isOpen { closedWhileFiltering.remove(title) } else { closedWhileFiltering.insert(title) }
+            return
+        }
         guard openCategories.contains(title) != isOpen else { return }
         if isOpen { openCategories.insert(title) } else { openCategories.remove(title) }
         UserDefaults.standard.set(openCategories.sorted(), forKey: Self.openCategoriesKey)
@@ -1960,6 +1993,8 @@ final class DashboardController: NSObject, NSApplicationDelegate, NSPopoverDeleg
     private let processTable = ProcessTableController()
     private let topStream = TopStream()
     private var processSummary: NSTextField!
+    private let filterField = NSSearchField()
+    private let exportButton = NSPopUpButton(frame: .zero, pullsDown: true)
     private var limitMarks: [String: String] = [:]
     private var initialFrame: NSRect?
     private let sampler = SystemSampler()
@@ -2079,6 +2114,7 @@ final class DashboardController: NSObject, NSApplicationDelegate, NSPopoverDeleg
             processes[index].set(.limits, limitMarks[processes[index][.command]] ?? "")
         }
         processTable.show(processes)
+        exportButton.isEnabled = true
         let time = ProcessInfo.processInfo.systemUptime
         for view in graphViews {
             view.add(view.metric.value(in: processes), at: time)
@@ -2087,6 +2123,29 @@ final class DashboardController: NSObject, NSApplicationDelegate, NSPopoverDeleg
             .filter { $0.hasPrefix("Processes:") || $0.hasPrefix("PhysMem:") }
             .map { $0.trimmingCharacters(in: .whitespaces) }
             .joined(separator: "   ")
+    }
+
+    @objc private func filterChanged() {
+        processTable.filter = filterField.stringValue.trimmingCharacters(in: .whitespaces)
+    }
+
+    @objc private func exportList() {
+        guard let raw = exportButton.selectedItem?.representedObject as? String,
+              let format = ExportFormat(rawValue: raw) else { return }
+        // Taken now: the list keeps refreshing behind the save dialog.
+        let table = processTable.exportTable
+        let savePanel = NSSavePanel()
+        savePanel.nameFieldStringValue = ExportTable.fileName(for: "processes", format: format, date: Date())
+        savePanel.allowedContentTypes = [format == .csv ? .commaSeparatedText : .json]
+        savePanel.beginSheetModal(for: window) { [weak self] response in
+            guard response == .OK, let url = savePanel.url else { return }
+            do {
+                try table.data(as: format).write(to: url, options: .atomic)
+            } catch {
+                guard let self else { return }
+                NSAlert(error: error).beginSheetModal(for: self.window)
+            }
+        }
     }
 
     /// While nothing was measured, the lines show a gap rather than a straight
@@ -2145,6 +2204,31 @@ final class DashboardController: NSObject, NSApplicationDelegate, NSPopoverDeleg
 
         processSummary = NSTextField(labelWithString: "")
         processSummary.textColor = .secondaryLabelColor
+        processSummary.lineBreakMode = .byTruncatingTail
+        // The summary gives way first, so it can't push the controls out.
+        processSummary.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        processSummary.setContentHuggingPriority(.defaultLow, for: .horizontal)
+
+        filterField.placeholderString = "Filter processes"
+        filterField.toolTip = "Part of a name, category or user, or a whole PID."
+        filterField.target = self
+        filterField.action = #selector(filterChanged)
+
+        // A pull-down shows its first item as the button's title.
+        exportButton.addItem(withTitle: "Export")
+        for format in ExportFormat.allCases {
+            exportButton.addItem(withTitle: "\(format.title)…")
+            exportButton.lastItem?.representedObject = format.rawValue
+        }
+        exportButton.toolTip = "Saves the listed processes, including those in closed categories, with the current filter and sort order."
+        exportButton.target = self
+        exportButton.action = #selector(exportList)
+        exportButton.isEnabled = false  // until the first sample
+
+        let listBar = NSStackView(views: [processSummary, filterField, exportButton])
+        listBar.orientation = .horizontal
+        listBar.distribution = .fill
+        listBar.spacing = 8
 
         let tableScroll = NSScrollView()
         tableScroll.documentView = processTable.table
@@ -2155,11 +2239,13 @@ final class DashboardController: NSObject, NSApplicationDelegate, NSPopoverDeleg
         tableScroll.appearance = NSAppearance(named: .darkAqua)
 
         root.addArrangedSubview(graphRow)
-        root.addArrangedSubview(processSummary)
+        root.addArrangedSubview(listBar)
         root.addArrangedSubview(tableScroll)
         root.addArrangedSubview(footerLabel)
 
         window.contentView = root
+        // Otherwise the filter field takes the keyboard when the window opens.
+        window.initialFirstResponder = processTable.table
         NSLayoutConstraint.activate([
             root.leadingAnchor.constraint(equalTo: window.contentView!.leadingAnchor),
             root.trailingAnchor.constraint(equalTo: window.contentView!.trailingAnchor),
@@ -2167,6 +2253,8 @@ final class DashboardController: NSObject, NSApplicationDelegate, NSPopoverDeleg
             root.bottomAnchor.constraint(equalTo: window.contentView!.bottomAnchor),
             // The list is the window's main content; the graphs stay a strip.
             graphRow.heightAnchor.constraint(equalToConstant: 170),
+            listBar.widthAnchor.constraint(equalTo: root.widthAnchor, constant: -32),
+            filterField.widthAnchor.constraint(equalToConstant: 200),
             tableScroll.heightAnchor.constraint(greaterThanOrEqualToConstant: 240)
         ])
         initialFrame = window.frame
@@ -2439,6 +2527,14 @@ func buildMainMenu() -> NSMenu {
     let appMenu = NSMenu()
     appMenu.addItem(withTitle: "Quit", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
     mainMenu.addItem(withTitle: "", action: nil, keyEquivalent: "").submenu = appMenu
+
+    // Without these items, the usual shortcuts do nothing in text fields.
+    let editMenu = NSMenu(title: "Edit")
+    editMenu.addItem(withTitle: "Cut", action: #selector(NSText.cut(_:)), keyEquivalent: "x")
+    editMenu.addItem(withTitle: "Copy", action: #selector(NSText.copy(_:)), keyEquivalent: "c")
+    editMenu.addItem(withTitle: "Paste", action: #selector(NSText.paste(_:)), keyEquivalent: "v")
+    editMenu.addItem(withTitle: "Select All", action: #selector(NSText.selectAll(_:)), keyEquivalent: "a")
+    mainMenu.addItem(withTitle: "Edit", action: nil, keyEquivalent: "").submenu = editMenu
 
     let windowMenu = NSMenu(title: "Window")
     windowMenu.addItem(withTitle: "Close", action: #selector(NSWindow.performClose(_:)), keyEquivalent: "w")

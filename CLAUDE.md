@@ -13,7 +13,8 @@ Native macOS menu bar app (AppKit, Swift 6) tracking CPU usage per core, top pro
 - Without Xcode, test logic by copying the types into a scratch `swiftc` harness; replace `open` in `Updater.swapScript` there so no test copy launches.
 
 ## Architecture
-Single file: `Sources/Cpuline/main.swift`.
+Mostly one file, `Sources/Cpuline/main.swift`; newer features get their own file beside it.
+- `Export.swift` — `ExportTable` turns a list into CSV or JSON; pure and unit-tested
 - `CoreUsage`, `CoreGroup`, `ProcessParser`, `Format`, `GPUClock` — pure logic, unit-tested
 - `SystemSampler` — produces a `Snapshot` per second on one serial queue: `host_processor_info` ticks, `IOAccelerator` `PerformanceStatistics`, `getloadavg`, `kern.boottime`. While the popover is open it adds `Snapshot.Detail`: `/bin/ps`, `GPUClockReader` (private libIOReport), `TemperatureReader` (private IOHIDEventSystemClient)
 - `ListMetric` — the window's six graphs, as whole-system totals of the list's columns; pure and unit-tested
@@ -45,6 +46,8 @@ Single file: `Sources/Cpuline/main.swift`.
 - `run.sh` does `git pull origin HEAD` + `rm -rf .build` before building — don't run it with uncommitted local changes you want to keep.
 - The graph is time-based: samples are timestamped on arrival, and a 20 fps timer only advances `MetricGraphView.now`. The right edge deliberately shows `now - displayDelay` (3s, over top's ~2.09s interval) so the newest segment sits between known samples and never reshapes — keep `displayDelay` above the sample interval.
 - Performance: no `setShadow` blur in per-frame drawing — CG computes it with a CPU convolution every frame; the neon glow is layered translucent strokes instead. The frame timer only runs while the dashboard is visible (`startFrameTimer`/`stopFrameTimerIfIdle`, driven by occlusion, which also stops `TopStream`), the popover redraws once per sample, the dashboard window is created with `defer: true` and drops its layer contents on close, and the status item image is only rebuilt when its color changes — keep all of these.
+- Exported column names (`TopColumn.exportName`) are a public format: add new ones, never rename them.
+- Filtering opens every category without saving that to `openCategories`; `closedWhileFiltering` holds the ones the user closes meanwhile.
 - Popover layout: `preferredContentSize = fittingSize` is required or the side margins collapse.
 - Updates: running copies only check at launch and daily (a failed check retries hourly), so restart the app to see a new release immediately. A bug in the update path can't be fixed by an update; affected copies need a manual install.
 - `SMAppService.mainApp.status` can report `.notFound` rather than `.notRegistered` for ad-hoc signed bundles, so don't gate on `== .notRegistered`.

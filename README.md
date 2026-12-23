@@ -37,6 +37,10 @@ Every row is colored on one neon scale, from dim green through bright yellow to 
 | LIMIT | `CPU` or `Disk` if macOS reported a program of this name over its CPU or disk write limit in the last 7 days, read when the list starts. The full reports are in Console, under Diagnostic Reports |
 | USER | Owner |
 
+Type in **Filter processes** to show only matching ones: part of a name, category, or user, or a whole PID. The graphs keep showing the whole Mac.
+
+**Export** saves the list as CSV or JSON, with the current filter and sort order. It includes processes in closed categories. Memory is in bytes, CPU time in seconds, and a value that isn't known is left empty. In CSV, a name that looks like a spreadsheet formula gets a leading apostrophe.
+
 There is deliberately no POWER column. In `top` it matched %CPU in every test here, although a background process at about 100% used about 50 times less energy than a normal one. The values come from `/usr/bin/top`, which runs only while the window is on screen and appears in the list itself. The popover's process percentages are a share of all cores, so a process at 90% here reads 9% there on a 10-core Mac.
 
 ## What the GPU values mean
