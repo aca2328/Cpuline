@@ -2224,6 +2224,8 @@ final class DashboardController: NSObject, NSApplicationDelegate, NSPopoverDeleg
         exportButton.target = self
         exportButton.action = #selector(exportList)
         exportButton.isEnabled = false  // until the first sample
+        // Otherwise the button takes the row's spare width instead of the summary.
+        exportButton.setContentHuggingPriority(.defaultHigh, for: .horizontal)
 
         let listBar = NSStackView(views: [processSummary, filterField, exportButton])
         listBar.orientation = .horizontal
