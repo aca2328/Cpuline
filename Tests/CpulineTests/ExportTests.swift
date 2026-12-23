@@ -14,7 +14,7 @@ struct ExportTests {
         #expect(value(.pid, of: windowServer) == .number(620))
         #expect(value(.cpu, of: windowServer) == .number(22.1))
         #expect(value(.memory, of: windowServer) == .number(802 * 1_048_576))
-        #expect(value(.time, of: windowServer) == .number(12 * 3_600 + 35 * 60 + 39))
+        #expect(value(.time, of: windowServer) == .number(45_339))  // 12:35:39
         #expect(value(.command, of: windowServer) == .text("WindowServer"))
     }
 
