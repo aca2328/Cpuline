@@ -16,16 +16,26 @@ enum ExportValue: Equatable, Sendable, Encodable {
     }
 }
 
+/// Raw values are the file extensions.
 enum ExportFormat: String, CaseIterable, Sendable {
-    case csv, json
+    case csv, json, jsonLines = "jsonl", syslog = "log"
 
-    var title: String { rawValue.uppercased() }
+    var title: String {
+        switch self {
+        case .csv: "CSV"
+        case .json: "JSON"
+        case .jsonLines: "JSON Lines"
+        case .syslog: "Syslog Text"
+        }
+    }
 }
 
 /// A list ready to be written to a file. Each row has one value per column.
 struct ExportTable: Equatable, Sendable {
     var columns: [String]
     var rows: [[ExportValue]]
+    /// The rows as plain text, for lists that have such a form.
+    var lines: [String] = []
 
     func data(as format: ExportFormat) throws -> Data {
         switch format {
@@ -34,10 +44,21 @@ struct ExportTable: Equatable, Sendable {
         case .json:
             let encoder = JSONEncoder()
             encoder.outputFormatting = [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]
-            return try encoder.encode(rows.map { row in
-                Dictionary(zip(columns, row), uniquingKeysWith: { first, _ in first })
-            })
+            return try encoder.encode(rows.map(object))
+        case .jsonLines:
+            let encoder = JSONEncoder()
+            encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
+            return try rows.reduce(into: Data()) { data, row in
+                data += try encoder.encode(object(row))
+                data.append(0x0A)
+            }
+        case .syslog:
+            return Data(lines.map { $0 + "\n" }.joined().utf8)
         }
+    }
+
+    private func object(_ row: [ExportValue]) -> [String: ExportValue] {
+        Dictionary(zip(columns, row), uniquingKeysWith: { first, _ in first })
     }
 
     /// RFC 4180: comma-separated, CRLF line ends, quotes only where needed.

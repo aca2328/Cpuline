@@ -181,6 +181,13 @@ final class ServiceTableController: NSObject, NSTableViewDataSource, NSTableView
 
     var exportTable: ExportTable { ExportTable(services: rows) }
 
+    /// The program behind the row that was right-clicked.
+    var clickedProgram: String? {
+        guard rows.indices.contains(table.clickedRow) else { return nil }
+        let row = rows[table.clickedRow]
+        return row.process?[.command] ?? (row.entry.program as NSString).lastPathComponent
+    }
+
     /// Such as "38 services   12 running   1 failed", for the listed ones.
     var summary: String {
         let running = rows.count(where: { $0.entry.state == .running })

@@ -1855,6 +1855,11 @@ final class ProcessTableController: NSObject, NSOutlineViewDataSource, NSOutline
         ExportTable(processes: groups.flatMap { $0.rows.map(\.process) })
     }
 
+    /// The program behind the row that was right-clicked; nil for a category.
+    var clickedProgram: String? {
+        (table.item(atRow: table.clickedRow) as? ProcessRowItem)?.process[.command]
+    }
+
     /// Matches part of the name, category or user, or a whole PID.
     static func filtered(_ rows: [TopProcess], by filter: String) -> [TopProcess] {
         guard !filter.isEmpty else { return rows }
@@ -2003,12 +2008,13 @@ enum NeonText {
 
 /// The lists the dashboard can show under its graphs.
 enum DashboardTab: Int, CaseIterable {
-    case processes, services
+    case processes, services, logs
 
     var title: String {
         switch self {
         case .processes: "Processes"
         case .services: "Services"
+        case .logs: "Logs"
         }
     }
 }
@@ -2028,6 +2034,16 @@ final class DashboardController: NSObject, NSApplicationDelegate, NSPopoverDeleg
     private var serviceTimer: Timer?
     private var isReadingServices = false
     private var hasServiceStates = true
+    private let logTable = LogTableController()
+    private let logScroll = NSScrollView()
+    private let logStack = NSStackView()
+    private var logStream: LogStream?
+    private var logTimer: Timer?
+    /// True once the chosen period has been read in full.
+    private var isLogRead = false
+    private let logLevels = NSPopUpButton()
+    private let logPeriod = NSPopUpButton()
+    private var listMenus: [ListMenu] = []
     private var tab = DashboardTab.processes
     private let tabControl = NSSegmentedControl()
     private var listSummary: NSTextField!
@@ -2128,10 +2144,12 @@ final class DashboardController: NSObject, NSApplicationDelegate, NSPopoverDeleg
             startFrameTimer()
             startProcessList()
             startServiceList()
+            startLog()
         } else {
             stopFrameTimerIfIdle()
             topStream.stop()
             stopServiceList()
+            stopLog()
         }
     }
 
@@ -2209,6 +2227,80 @@ final class DashboardController: NSObject, NSApplicationDelegate, NSPopoverDeleg
         setSummary(serviceTable.summary + note, for: .services)
     }
 
+    /// Reads the chosen part of the log, or goes on with a live one, while its
+    /// tab is on screen. A period that was read in full stays as it is.
+    private func startLog() {
+        guard tab == .logs, logStream == nil, !isLogRead else { return }
+        let query = selectedLogQuery
+        // Going back to a live log keeps what was there, with a gap.
+        if query.period != .live || logTable.query != query || logTable.count == 0 { logTable.begin(query) }
+        tabsWithData.insert(.logs)
+        setSummary(query.period == .live ? "Waiting for events…" : "Reading the log…", for: .logs)
+        let stream = LogStream(query)
+        stream.start()
+        logStream = stream
+        let timer = Timer.scheduledTimer(withTimeInterval: 0.5, repeats: true) { [weak self] _ in
+            MainActor.assumeIsolated { self?.collectLog() }
+        }
+        logTimer = timer
+    }
+
+    private func stopLog() {
+        logTimer?.invalidate()
+        logTimer = nil
+        logStream?.stop()
+        logStream = nil
+    }
+
+    private func collectLog() {
+        guard let batch = logStream?.drain() else { return }
+        logTable.add(batch.events)
+        if batch.isFinished {
+            stopLog()
+            // A live log never ends by itself; the next visit tries again.
+            isLogRead = batch.error == nil && logTable.query.period != .live
+        }
+        let isEmpty = batch.isFinished && logTable.count == 0
+        if !LogStream.isAdmin, isEmpty || batch.error != nil {
+            setSummary("Reading the log needs an admin account.", for: .logs)
+        } else if let error = batch.error {
+            setSummary("Couldn't read the log: \(error)", for: .logs)
+        } else if logTable.count == 0 && !batch.isFinished {
+            return
+        } else {
+            summarizeLog()
+        }
+    }
+
+    private func summarizeLog() {
+        let isReading = logStream != nil && logTable.query.period != .live
+        setSummary((isReading ? "Reading…   " : "") + logTable.summary, for: .logs)
+    }
+
+    private var selectedLogQuery: LogQuery {
+        LogQuery(levels: LogQuery.Levels(rawValue: logLevels.indexOfSelectedItem) ?? .errors,
+                 period: LogQuery.Period(rawValue: logPeriod.indexOfSelectedItem) ?? .fiveMinutes)
+    }
+
+    /// Also when the same item is chosen again, which reads the period anew.
+    @objc private func logQueryChanged() {
+        if selectedLogQuery.isTooLarge { logPeriod.selectItem(at: LogQuery.Period.fiveMinutes.rawValue) }
+        for period in LogQuery.Period.allCases {
+            logPeriod.item(at: period.rawValue)?.isEnabled = !LogQuery(levels: selectedLogQuery.levels, period: period).isTooLarge
+        }
+        stopLog()
+        isLogRead = false
+        logTable.begin(selectedLogQuery)
+        startLog()
+    }
+
+    /// Opens the Logs tab with only this program's events.
+    private func showLogs(of program: String) {
+        logTable.filter = program
+        select(.logs)
+        if logTable.count > 0 { summarizeLog() }
+    }
+
     /// Each tab keeps its own summary, shown while that tab is.
     private func setSummary(_ text: String, for tab: DashboardTab) {
         summaries[tab] = text
@@ -2221,7 +2313,12 @@ final class DashboardController: NSObject, NSApplicationDelegate, NSPopoverDeleg
     }
 
     @objc private func tabChanged() {
-        guard let selected = DashboardTab(rawValue: tabControl.selectedSegment), selected != tab else { return }
+        guard let selected = DashboardTab(rawValue: tabControl.selectedSegment) else { return }
+        select(selected)
+    }
+
+    private func select(_ selected: DashboardTab) {
+        guard selected != tab else { return }
         tab = selected
         showTab()
         if tab == .services {
@@ -2231,6 +2328,7 @@ final class DashboardController: NSObject, NSApplicationDelegate, NSPopoverDeleg
         } else {
             stopServiceList()
         }
+        if tab == .logs { startLog() } else { stopLog() }
     }
 
     /// Matches the controls and the visible list to the current tab.
@@ -2239,6 +2337,17 @@ final class DashboardController: NSObject, NSApplicationDelegate, NSPopoverDeleg
         processScroll.isHidden = tab != .processes
         serviceScroll.isHidden = tab != .services
         appleCheckbox.isHidden = tab != .services
+        logStack.isHidden = tab != .logs
+        logLevels.isHidden = tab != .logs
+        logPeriod.isHidden = tab != .logs
+        // A pull-down shows its first item as the button's title.
+        exportButton.removeAllItems()
+        exportButton.addItem(withTitle: "Export")
+        let formats: [ExportFormat] = tab == .logs ? [.csv, .jsonLines, .syslog] : [.csv, .json]
+        for format in formats {
+            exportButton.addItem(withTitle: "\(format.title)…")
+            exportButton.lastItem?.representedObject = format.rawValue
+        }
         switch tab {
         case .processes:
             filterField.stringValue = processTable.filter
@@ -2250,6 +2359,11 @@ final class DashboardController: NSObject, NSApplicationDelegate, NSPopoverDeleg
             filterField.placeholderString = "Filter services"
             filterField.toolTip = "Part of any text in the list, such as a name, state or program, or a whole PID."
             exportButton.toolTip = "Saves the listed services, with the current filter and sort order."
+        case .logs:
+            filterField.stringValue = logTable.filter
+            filterField.placeholderString = "Filter logs"
+            filterField.toolTip = "Part of a message, process, subsystem, category or level, or a whole PID."
+            exportButton.toolTip = "Saves the listed events, with the current filter and sort order."
         }
         showSummary()
     }
@@ -2267,6 +2381,9 @@ final class DashboardController: NSObject, NSApplicationDelegate, NSPopoverDeleg
         case .services:
             serviceTable.filter = filter
             summarizeServices()
+        case .logs:
+            logTable.filter = filter
+            if logTable.count > 0 { summarizeLog() }
         }
     }
 
@@ -2274,11 +2391,18 @@ final class DashboardController: NSObject, NSApplicationDelegate, NSPopoverDeleg
         guard let raw = exportButton.selectedItem?.representedObject as? String,
               let format = ExportFormat(rawValue: raw) else { return }
         // Taken now: the list keeps refreshing behind the save dialog.
-        let table = tab == .processes ? processTable.exportTable : serviceTable.exportTable
+        let table = switch tab {
+        case .processes: processTable.exportTable
+        case .services: serviceTable.exportTable
+        case .logs: logTable.exportTable
+        }
         let name = tab.title.lowercased()
         let savePanel = NSSavePanel()
         savePanel.nameFieldStringValue = ExportTable.fileName(for: name, format: format, date: Date())
-        savePanel.allowedContentTypes = [format == .csv ? .commaSeparatedText : .json]
+        savePanel.allowedContentTypes = [UTType(filenameExtension: format.rawValue) ?? .plainText]
+        if tab == .logs {
+            savePanel.message = "Log messages can contain file names, network addresses and account names."
+        }
         savePanel.beginSheetModal(for: window) { [weak self] response in
             guard response == .OK, let url = savePanel.url else { return }
             do {
@@ -2365,23 +2489,30 @@ final class DashboardController: NSObject, NSApplicationDelegate, NSPopoverDeleg
         filterField.target = self
         filterField.action = #selector(filterChanged)
 
-        // A pull-down shows its first item as the button's title.
-        exportButton.addItem(withTitle: "Export")
-        for format in ExportFormat.allCases {
-            exportButton.addItem(withTitle: "\(format.title)…")
-            exportButton.lastItem?.representedObject = format.rawValue
+        for levels in LogQuery.Levels.allCases { logLevels.addItem(withTitle: levels.title) }
+        logLevels.toolTip = "All levels is far more, so it only goes back 5 minutes."
+        for period in LogQuery.Period.allCases { logPeriod.addItem(withTitle: period.title) }
+        logPeriod.selectItem(at: LogQuery().period.rawValue)
+        logPeriod.toolTip = "Choose the same period again to read it anew."
+        for popup in [logLevels, logPeriod] {
+            popup.autoenablesItems = false
+            popup.target = self
+            popup.action = #selector(logQueryChanged)
+            popup.setContentHuggingPriority(.defaultHigh, for: .horizontal)
         }
+        logTable.onChange = { [weak self] in self?.summarizeLog() }
+
         exportButton.target = self
         exportButton.action = #selector(exportList)
         // Otherwise the button takes the row's spare width instead of the summary.
         exportButton.setContentHuggingPriority(.defaultHigh, for: .horizontal)
 
-        let listBar = NSStackView(views: [tabControl, listSummary, appleCheckbox, filterField, exportButton])
+        let listBar = NSStackView(views: [tabControl, listSummary, appleCheckbox, logLevels, logPeriod, filterField, exportButton])
         listBar.orientation = .horizontal
         listBar.distribution = .fill
         listBar.spacing = 8
 
-        for (scroll, table) in [(processScroll, processTable.table as NSTableView), (serviceScroll, serviceTable.table)] {
+        for (scroll, table) in [(processScroll, processTable.table as NSTableView), (serviceScroll, serviceTable.table), (logScroll, logTable.table)] {
             scroll.documentView = table
             scroll.hasVerticalScroller = true
             scroll.hasHorizontalScroller = true
@@ -2389,12 +2520,26 @@ final class DashboardController: NSObject, NSApplicationDelegate, NSPopoverDeleg
             scroll.borderType = .bezelBorder
             scroll.appearance = NSAppearance(named: .darkAqua)
         }
+        logStack.orientation = .vertical
+        logStack.spacing = 8
+        logStack.addArrangedSubview(logTable.chart)
+        logStack.addArrangedSubview(logScroll)
+
+        let processMenu = ListMenu(programName: { [weak self] in self?.processTable.clickedProgram },
+                                   onShowLogs: { [weak self] in self?.showLogs(of: $0) })
+        processTable.table.menu = processMenu.menu
+        let serviceMenu = ListMenu(programName: { [weak self] in self?.serviceTable.clickedProgram },
+                                   onShowLogs: { [weak self] in self?.showLogs(of: $0) })
+        serviceTable.table.menu = serviceMenu.menu
+        // A menu doesn't keep its delegate alive.
+        listMenus = [processMenu, serviceMenu]
         showTab()
 
         root.addArrangedSubview(graphRow)
         root.addArrangedSubview(listBar)
         root.addArrangedSubview(processScroll)
         root.addArrangedSubview(serviceScroll)
+        root.addArrangedSubview(logStack)
         root.addArrangedSubview(footerLabel)
 
         window.contentView = root
@@ -2412,7 +2557,12 @@ final class DashboardController: NSObject, NSApplicationDelegate, NSPopoverDeleg
             processScroll.widthAnchor.constraint(equalTo: listBar.widthAnchor),
             processScroll.heightAnchor.constraint(greaterThanOrEqualToConstant: 240),
             serviceScroll.widthAnchor.constraint(equalTo: listBar.widthAnchor),
-            serviceScroll.heightAnchor.constraint(greaterThanOrEqualToConstant: 240)
+            serviceScroll.heightAnchor.constraint(greaterThanOrEqualToConstant: 240),
+            logStack.widthAnchor.constraint(equalTo: listBar.widthAnchor),
+            logTable.chart.widthAnchor.constraint(equalTo: logStack.widthAnchor),
+            logTable.chart.heightAnchor.constraint(equalToConstant: 90),
+            logScroll.widthAnchor.constraint(equalTo: logStack.widthAnchor),
+            logScroll.heightAnchor.constraint(greaterThanOrEqualToConstant: 150)
         ])
         initialFrame = window.frame
         // Not shown at launch: the app starts as a menu bar icon only, and the
@@ -2559,6 +2709,11 @@ final class DashboardController: NSObject, NSApplicationDelegate, NSPopoverDeleg
     // after reopening redraws them.
     func windowWillClose(_ notification: Notification) {
         graphViews.forEach { $0.layer?.contents = nil }
+        // Tens of thousands of log events aren't worth keeping in the menu bar.
+        stopLog()
+        isLogRead = false
+        logTable.begin(logTable.query)
+        tabsWithData.remove(.logs)
     }
 
     func popoverDidClose(_ notification: Notification) {
@@ -2583,6 +2738,7 @@ final class DashboardController: NSObject, NSApplicationDelegate, NSPopoverDeleg
         startFrameTimer()
         startProcessList()
         startServiceList()
+        startLog()
     }
 
     @objc private func quit() {
