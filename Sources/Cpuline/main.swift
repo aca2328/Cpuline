@@ -707,7 +707,7 @@ enum TopColumn: Int, CaseIterable, Sendable {
     /// Header tooltip.
     var help: String {
         switch self {
-        case .category: "Apps, VMs, Services, CLI (command line tools), macOS or Other, worked out from where the program's file is. Each category's row shows its totals; click its triangle to open or close it."
+        case .category: "Apps, VMs, Background (programs in /Library), CLI (command line tools), macOS or Other, worked out from where the program's file is. Each category's row shows its totals; click its triangle to open or close it."
         case .pid: "Process ID."
         case .command: "The program's name."
         case .cpu: "CPU use over the last sample, as in top: 100% is one full core, so it can go past 100%."
@@ -796,7 +796,7 @@ enum ProcessCategory: Int, CaseIterable, Sendable {
         switch self {
         case .apps: "Apps"
         case .virtualMachines: "VMs"
-        case .services: "Services"
+        case .services: "Background"  // not "Services", which is a tab of its own
         case .commandLine: "CLI"
         case .macOS: "macOS"
         case .other: "Other"
@@ -1760,7 +1760,8 @@ final class ProcessTableController: NSObject, NSOutlineViewDataSource, NSOutline
     private let coreCount = ProcessInfo.processInfo.activeProcessorCount
     /// Titles of the categories the user left open, kept across launches.
     private static let openCategoriesKey = "openCategories"
-    private var openCategories = Set(UserDefaults.standard.stringArray(forKey: openCategoriesKey) ?? [])
+    private var openCategories = Set((UserDefaults.standard.stringArray(forKey: openCategoriesKey) ?? [])
+        .map { $0 == "Services" ? ProcessCategory.services.title : $0 })  // its title up to v1.0.7
     /// Shows only matching processes. Every category opens so that matches
     /// are visible, without changing which ones are remembered as open.
     var filter = "" {
@@ -1958,19 +1959,29 @@ final class ProcessTableController: NSObject, NSOutlineViewDataSource, NSOutline
             let text = column == .category
                 ? "\(group.category.title) (\(group.rows.count))"
                 : column.totalText(of: group.rows.map(\.process))
-            label.attributedStringValue = neon(text, heat: group.heat, font: groupFont, column: column)
+            label.attributedStringValue = NeonText.make(text, heat: group.heat, font: groupFont, alignsRight: !column.isText)
         } else if let row = item as? ProcessRowItem {
-            label.attributedStringValue = neon(row.process[column], heat: row.heat, font: font, column: column)
+            label.attributedStringValue = NeonText.make(row.process[column], heat: row.heat, font: font, alignsRight: !column.isText)
         }
         return label
     }
+}
 
+enum NeonText {
     /// Text in its heat color with a soft glow, like the graphs' lines. Drawn
-    /// only when the list refreshes, so the shadow's blur costs little.
-    private func neon(_ text: String, heat: Double, font: NSFont, column: TopColumn) -> NSAttributedString {
+    /// only when a list refreshes, so the shadow's blur costs little. Without
+    /// a heat it's plain gray.
+    static func make(_ text: String, heat: Double?, font: NSFont, alignsRight: Bool) -> NSAttributedString {
         let paragraph = NSMutableParagraphStyle()
-        paragraph.alignment = column.isText ? .left : .right
+        paragraph.alignment = alignsRight ? .right : .left
         paragraph.lineBreakMode = .byTruncatingTail
+        guard let heat else {
+            return NSAttributedString(string: text, attributes: [
+                .font: font,
+                .foregroundColor: NSColor.white.withAlphaComponent(0.5),
+                .paragraphStyle: paragraph
+            ])
+        }
         let glow = NSShadow()
         glow.shadowBlurRadius = 3
         glow.shadowOffset = .zero
@@ -1985,6 +1996,18 @@ final class ProcessTableController: NSObject, NSOutlineViewDataSource, NSOutline
     }
 }
 
+/// The lists the dashboard can show under its graphs.
+enum DashboardTab: Int, CaseIterable {
+    case processes, services
+
+    var title: String {
+        switch self {
+        case .processes: "Processes"
+        case .services: "Services"
+        }
+    }
+}
+
 @MainActor
 final class DashboardController: NSObject, NSApplicationDelegate, NSPopoverDelegate, NSWindowDelegate {
     private var window: NSWindow!
@@ -1992,7 +2015,20 @@ final class DashboardController: NSObject, NSApplicationDelegate, NSPopoverDeleg
     private var footerLabel: NSTextField!
     private let processTable = ProcessTableController()
     private let topStream = TopStream()
-    private var processSummary: NSTextField!
+    private let processScroll = NSScrollView()
+    private let serviceTable = ServiceTableController()
+    private let serviceScroll = NSScrollView()
+    private let serviceReader = ServiceReader()
+    private let serviceQueue = DispatchQueue(label: "services", qos: .utility)
+    private var serviceTimer: Timer?
+    private var isReadingServices = false
+    private var hasServiceStates = true
+    private var tab = DashboardTab.processes
+    private let tabControl = NSSegmentedControl()
+    private var listSummary: NSTextField!
+    private var summaries: [DashboardTab: String] = [:]
+    private var tabsWithData = Set<DashboardTab>()
+    private let appleCheckbox = NSButton(checkboxWithTitle: "Show Apple", target: nil, action: nil)
     private let filterField = NSSearchField()
     private let exportButton = NSPopUpButton(frame: .zero, pullsDown: true)
     private var limitMarks: [String: String] = [:]
@@ -2086,15 +2122,17 @@ final class DashboardController: NSObject, NSApplicationDelegate, NSPopoverDeleg
         if window.isVisible && window.occlusionState.contains(.visible) {
             startFrameTimer()
             startProcessList()
+            startServiceList()
         } else {
             stopFrameTimerIfIdle()
             topStream.stop()
+            stopServiceList()
         }
     }
 
     private func startProcessList() {
         guard !topStream.isRunning else { return }
-        processSummary.stringValue = "Reading processes…"
+        setSummary("Reading processes…", for: .processes)
         breakGraphLines()
         Task {
             limitMarks = await Task.detached { ResourceReports.load() }.value
@@ -2114,28 +2152,127 @@ final class DashboardController: NSObject, NSApplicationDelegate, NSPopoverDeleg
             processes[index].set(.limits, limitMarks[processes[index][.command]] ?? "")
         }
         processTable.show(processes)
-        exportButton.isEnabled = true
+        serviceTable.update(processes)
+        tabsWithData.insert(.processes)
         let time = ProcessInfo.processInfo.systemUptime
         for view in graphViews {
             view.add(view.metric.value(in: processes), at: time)
         }
-        processSummary.stringValue = sample.summary
+        setSummary(sample.summary
             .filter { $0.hasPrefix("Processes:") || $0.hasPrefix("PhysMem:") }
             .map { $0.trimmingCharacters(in: .whitespaces) }
-            .joined(separator: "   ")
+            .joined(separator: "   "), for: .processes)
+    }
+
+    /// Reads the services now and then every 10 seconds, while their tab is on
+    /// screen. Unlike the process list, nothing else needs them.
+    private func startServiceList() {
+        guard tab == .services, serviceTimer == nil else { return }
+        if !tabsWithData.contains(.services) { setSummary("Reading services…", for: .services) }
+        readServices()
+        let timer = Timer.scheduledTimer(withTimeInterval: 10, repeats: true) { [weak self] _ in
+            MainActor.assumeIsolated { self?.readServices() }
+        }
+        timer.tolerance = 1
+        serviceTimer = timer
+    }
+
+    private func stopServiceList() {
+        serviceTimer?.invalidate()
+        serviceTimer = nil
+    }
+
+    private func readServices() {
+        guard !isReadingServices else { return }
+        isReadingServices = true
+        let reader = serviceReader
+        serviceQueue.async {
+            let list = reader.read()
+            Task { @MainActor in
+                self.isReadingServices = false
+                self.hasServiceStates = list.hasStates
+                self.tabsWithData.insert(.services)
+                self.serviceTable.show(list.entries)
+                self.summarizeServices()
+            }
+        }
+    }
+
+    private func summarizeServices() {
+        guard tabsWithData.contains(.services) else { return }
+        let note = hasServiceStates ? "" : "   Some states are missing: couldn't read launchctl."
+        setSummary(serviceTable.summary + note, for: .services)
+    }
+
+    /// Each tab keeps its own summary, shown while that tab is.
+    private func setSummary(_ text: String, for tab: DashboardTab) {
+        summaries[tab] = text
+        if tab == self.tab { showSummary() }
+    }
+
+    private func showSummary() {
+        listSummary.stringValue = summaries[tab] ?? ""
+        exportButton.isEnabled = tabsWithData.contains(tab)
+    }
+
+    @objc private func tabChanged() {
+        guard let selected = DashboardTab(rawValue: tabControl.selectedSegment), selected != tab else { return }
+        tab = selected
+        showTab()
+        if tab == .services {
+            // Picks up the CPU and memory figures it skipped while hidden.
+            serviceTable.reload()
+            startServiceList()
+        } else {
+            stopServiceList()
+        }
+    }
+
+    /// Matches the controls and the visible list to the current tab.
+    private func showTab() {
+        tabControl.selectedSegment = tab.rawValue
+        processScroll.isHidden = tab != .processes
+        serviceScroll.isHidden = tab != .services
+        appleCheckbox.isHidden = tab != .services
+        switch tab {
+        case .processes:
+            filterField.stringValue = processTable.filter
+            filterField.placeholderString = "Filter processes"
+            filterField.toolTip = "Part of a name, category or user, or a whole PID."
+            exportButton.toolTip = "Saves the listed processes, including those in closed categories, with the current filter and sort order."
+        case .services:
+            filterField.stringValue = serviceTable.filter
+            filterField.placeholderString = "Filter services"
+            filterField.toolTip = "Part of any text in the list, such as a name, state or program, or a whole PID."
+            exportButton.toolTip = "Saves the listed services, with the current filter and sort order."
+        }
+        showSummary()
+    }
+
+    @objc private func appleToggled() {
+        serviceTable.showsApple = appleCheckbox.state == .on
+        summarizeServices()
     }
 
     @objc private func filterChanged() {
-        processTable.filter = filterField.stringValue.trimmingCharacters(in: .whitespaces)
+        let filter = filterField.stringValue.trimmingCharacters(in: .whitespaces)
+        switch tab {
+        case .processes:
+            processTable.filter = filter
+        case .services:
+            serviceTable.filter = filter
+            summarizeServices()
+        }
     }
 
     @objc private func exportList() {
         guard let raw = exportButton.selectedItem?.representedObject as? String,
               let format = ExportFormat(rawValue: raw) else { return }
         // Taken now: the list keeps refreshing behind the save dialog.
-        let table = processTable.exportTable
+        let table = tab == .processes ? processTable.exportTable : serviceTable.exportTable
+        let name = tab.title.lowercased()
         let savePanel = NSSavePanel()
-        savePanel.nameFieldStringValue = ExportTable.fileName(for: "processes", format: format, date: Date())
+        savePanel.nameFieldStringValue = ExportTable.fileName(for: name, format: format, date: Date())
         savePanel.allowedContentTypes = [format == .csv ? .commaSeparatedText : .json]
         savePanel.beginSheetModal(for: window) { [weak self] response in
             guard response == .OK, let url = savePanel.url else { return }
@@ -2159,7 +2296,7 @@ final class DashboardController: NSObject, NSApplicationDelegate, NSPopoverDeleg
     private func processListFailed() {
         topStream.stop()
         breakGraphLines()
-        processSummary.stringValue = "Couldn't read processes: /usr/bin/top stopped."
+        setSummary("Couldn't read processes: /usr/bin/top stopped.", for: .processes)
     }
 
     // Closing the window just hides it; the app keeps sampling in the menu bar.
@@ -2202,15 +2339,24 @@ final class DashboardController: NSObject, NSApplicationDelegate, NSPopoverDeleg
         graphRow.spacing = 8
         graphViews.forEach { $0.wantsLayer = true }
 
-        processSummary = NSTextField(labelWithString: "")
-        processSummary.textColor = .secondaryLabelColor
-        processSummary.lineBreakMode = .byTruncatingTail
+        listSummary = NSTextField(labelWithString: "")
+        listSummary.textColor = .secondaryLabelColor
+        listSummary.lineBreakMode = .byTruncatingTail
         // The summary gives way first, so it can't push the controls out.
-        processSummary.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
-        processSummary.setContentHuggingPriority(.defaultLow, for: .horizontal)
+        listSummary.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        listSummary.setContentHuggingPriority(.defaultLow, for: .horizontal)
 
-        filterField.placeholderString = "Filter processes"
-        filterField.toolTip = "Part of a name, category or user, or a whole PID."
+        tabControl.segmentCount = DashboardTab.allCases.count
+        for tab in DashboardTab.allCases { tabControl.setLabel(tab.title, forSegment: tab.rawValue) }
+        tabControl.trackingMode = .selectOne
+        for control in [tabControl, appleCheckbox] { control.setContentHuggingPriority(.defaultHigh, for: .horizontal) }
+        tabControl.target = self
+        tabControl.action = #selector(tabChanged)
+
+        appleCheckbox.toolTip = "Also lists the services that come with macOS."
+        appleCheckbox.target = self
+        appleCheckbox.action = #selector(appleToggled)
+
         filterField.target = self
         filterField.action = #selector(filterChanged)
 
@@ -2220,29 +2366,30 @@ final class DashboardController: NSObject, NSApplicationDelegate, NSPopoverDeleg
             exportButton.addItem(withTitle: "\(format.title)…")
             exportButton.lastItem?.representedObject = format.rawValue
         }
-        exportButton.toolTip = "Saves the listed processes, including those in closed categories, with the current filter and sort order."
         exportButton.target = self
         exportButton.action = #selector(exportList)
-        exportButton.isEnabled = false  // until the first sample
         // Otherwise the button takes the row's spare width instead of the summary.
         exportButton.setContentHuggingPriority(.defaultHigh, for: .horizontal)
 
-        let listBar = NSStackView(views: [processSummary, filterField, exportButton])
+        let listBar = NSStackView(views: [tabControl, listSummary, appleCheckbox, filterField, exportButton])
         listBar.orientation = .horizontal
         listBar.distribution = .fill
         listBar.spacing = 8
 
-        let tableScroll = NSScrollView()
-        tableScroll.documentView = processTable.table
-        tableScroll.hasVerticalScroller = true
-        tableScroll.hasHorizontalScroller = true
-        tableScroll.autohidesScrollers = true
-        tableScroll.borderType = .bezelBorder
-        tableScroll.appearance = NSAppearance(named: .darkAqua)
+        for (scroll, table) in [(processScroll, processTable.table as NSTableView), (serviceScroll, serviceTable.table)] {
+            scroll.documentView = table
+            scroll.hasVerticalScroller = true
+            scroll.hasHorizontalScroller = true
+            scroll.autohidesScrollers = true
+            scroll.borderType = .bezelBorder
+            scroll.appearance = NSAppearance(named: .darkAqua)
+        }
+        showTab()
 
         root.addArrangedSubview(graphRow)
         root.addArrangedSubview(listBar)
-        root.addArrangedSubview(tableScroll)
+        root.addArrangedSubview(processScroll)
+        root.addArrangedSubview(serviceScroll)
         root.addArrangedSubview(footerLabel)
 
         window.contentView = root
@@ -2257,7 +2404,10 @@ final class DashboardController: NSObject, NSApplicationDelegate, NSPopoverDeleg
             graphRow.heightAnchor.constraint(equalToConstant: 170),
             listBar.widthAnchor.constraint(equalTo: root.widthAnchor, constant: -32),
             filterField.widthAnchor.constraint(equalToConstant: 200),
-            tableScroll.heightAnchor.constraint(greaterThanOrEqualToConstant: 240)
+            processScroll.widthAnchor.constraint(equalTo: listBar.widthAnchor),
+            processScroll.heightAnchor.constraint(greaterThanOrEqualToConstant: 240),
+            serviceScroll.widthAnchor.constraint(equalTo: listBar.widthAnchor),
+            serviceScroll.heightAnchor.constraint(greaterThanOrEqualToConstant: 240)
         ])
         initialFrame = window.frame
         // Not shown at launch: the app starts as a menu bar icon only, and the
@@ -2427,6 +2577,7 @@ final class DashboardController: NSObject, NSApplicationDelegate, NSPopoverDeleg
         // Also started by the occlusion callback; this guarantees it on first show.
         startFrameTimer()
         startProcessList()
+        startServiceList()
     }
 
     @objc private func quit() {
