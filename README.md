@@ -38,7 +38,7 @@ Every row is colored on one neon scale, from dim green through bright yellow to 
 | LIMIT | `CPU` or `Disk` if macOS reported a program of this name over its CPU or disk write limit in the last 7 days, read when the list starts. The full reports are in Console, under Diagnostic Reports |
 | USER | Owner |
 
-Select a process to see its command line, when it started, which processes started it, the service it belongs to, and how many crash reports or low-memory stops macOS recorded for it in the last 7 days. The command line can contain passwords or tokens, so it's never exported.
+Select a process to see its command line, when it started, which processes started it, the service it belongs to, and how often it crashed or was stopped by macOS over its memory use in the last 7 days. The command line can contain passwords or tokens, so it's never exported.
 
 Type in **Filter processes** to show only matching ones: part of a name, category, or user, or a whole PID. The graphs keep showing the whole Mac.
 

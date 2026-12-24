@@ -61,6 +61,8 @@ Mostly one file, `Sources/Cpuline/main.swift`; newer features get their own file
 - `LogEvent.id` is only for ordering and keeping the selection. Closing the window drops the events.
 - In `vm_statistics64`, `external_page_count` includes the speculative pages that `free_count` also counts, so `MemoryStats` subtracts them from free. Checked against `vm_stat`: active + inactive + speculative equals file-backed + anonymous.
 - The process list's columns just fit 1405 pt. A new one needs the width taken from others.
+- Crash reports with `is_simulated: 1` are for programs that broke a rule but kept running (all 33 on the test Mac), so `CrashReports` skips them.
+- `ProcessOutlineView` reuses its disclosure triangles: `NSOutlineView` makes new ones on every `reloadData` and never frees them, which leaked about 2 MB a minute with the window open (up to v1.0.7).
 - The details panel asks `ps` for `etime`, not `lstart`, whose format follows the locale.
 - Popover layout: `preferredContentSize = fittingSize` is required or the side margins collapse.
 - Updates: running copies only check at launch and daily (a failed check retries hourly), so restart the app to see a new release immediately. A bug in the update path can't be fixed by an update; affected copies need a manual install.

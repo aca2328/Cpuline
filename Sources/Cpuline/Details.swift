@@ -1,6 +1,6 @@
 import AppKit
 
-/// Crash reports and low-memory kills macOS recorded lately, by program.
+/// Crashes and kills over memory use macOS recorded lately, by program.
 enum CrashReports {
     static let recentDays = 7
 
@@ -19,6 +19,8 @@ enum CrashReports {
               let date = (header["timestamp"] as? String).flatMap(date) else { return [] }
         switch header["bug_type"] as? String {
         case "309":
+            // Written for a misbehaving program that kept running.
+            guard header["is_simulated"] as? Int != 1 else { return [] }
             guard let name = header["app_name"] as? String ?? header["name"] as? String else { return [] }
             return [Incident(program: name, kind: .crash, date: date)]
         case "298":
@@ -47,7 +49,7 @@ enum CrashReports {
         let kills = own.count - crashes
         var parts: [String] = []
         if crashes > 0 { parts.append("\(crashes) crash report\(crashes == 1 ? "" : "s")") }
-        if kills > 0 { parts.append("stopped \(kills) time\(kills == 1 ? "" : "s") for low memory") }
+        if kills > 0 { parts.append("stopped \(kills) time\(kills == 1 ? "" : "s") by macOS over memory use") }
         return parts.isEmpty ? nil : parts.joined(separator: ", ") + " in the last \(recentDays) days"
     }
 
@@ -174,7 +176,7 @@ final class ProcessDetailsView: NSView {
 
     func show(_ details: ProcessDetails?, service: String?, crashes: String?) {
         guard let details else {
-            arguments.stringValue = "No more details: the process has ended."
+            arguments.stringValue = "No more details."
             return
         }
         let start = Date(timeIntervalSinceNow: -details.elapsed)

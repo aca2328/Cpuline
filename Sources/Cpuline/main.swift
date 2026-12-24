@@ -702,12 +702,18 @@ enum TopColumn: Int, CaseIterable, Sendable {
     var width: CGFloat {
         switch self {
         case .category: 120  // fits "Background (99)" in bold
-        case .pid, .ppid, .threads, .ipc: 55
-        case .command: 145
-        case .cpu: 55
-        case .compressed, .growth, .idleWakeups: 65
-        case .time, .user: 70
-        case .ports, .memory, .state, .switchRate, .faultRate, .pageinRate, .limits: 60
+        // The numeric ones also fit their title in bold with the sort arrow.
+        case .threads, .ipc, .pid: 50
+        case .ppid, .memory, .faultRate: 55
+        case .pageinRate: 57
+        case .command: 142
+        case .state, .limits: 60
+        case .cpu, .idleWakeups: 62
+        case .switchRate: 63
+        case .time: 65
+        case .compressed: 67
+        case .ports, .user: 72
+        case .growth: 78
         }
     }
 
@@ -1732,6 +1738,20 @@ final class ProcessRowItem: NSObject {
 /// Moves the first column's text clear of the disclosure triangles, which the
 /// outline view otherwise draws on top of it with no indentation.
 final class ProcessOutlineView: NSOutlineView {
+    private var triangles: [NSView] = []
+
+    /// The outline view makes new disclosure triangles at every reload and
+    /// never frees the old ones, so this hands those out again.
+    override func makeView(withIdentifier identifier: NSUserInterfaceItemIdentifier, owner: Any?) -> NSView? {
+        guard identifier == NSOutlineView.disclosureButtonIdentifier else {
+            return super.makeView(withIdentifier: identifier, owner: owner)
+        }
+        if let unused = triangles.first(where: { $0.superview == nil }) { return unused }
+        let new = super.makeView(withIdentifier: identifier, owner: owner)
+        if let new { triangles.append(new) }
+        return new
+    }
+
     override func frameOfCell(atColumn column: Int, row: Int) -> NSRect {
         var frame = super.frameOfCell(atColumn: column, row: row)
         if column == 0 {
@@ -2225,8 +2245,14 @@ final class DashboardController: NSObject, NSApplicationDelegate, NSPopoverDeleg
 
     /// Fills the panel under the list, first with what's known already.
     private func showDetails(of process: TopProcess?) {
+        let wasHidden = processDetails.isHidden
         processDetails.isHidden = process == nil
         guard let process else { return processDetails.clear() }
+        if wasHidden {
+            // The panel may have covered the row that was clicked.
+            processStack.layoutSubtreeIfNeeded()
+            processTable.table.scrollRowToVisible(processTable.table.selectedRow)
+        }
         let pid = process.pid
         let ancestors = ProcessDetails.ancestors(of: pid, in: processesByPID)
         processDetails.begin(process, ancestors: ancestors)

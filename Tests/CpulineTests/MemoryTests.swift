@@ -96,14 +96,15 @@ struct MemoryTests {
 
     @Test func readsCrashAndLowMemoryReports() {
         let crash = "{\"app_name\":\"Thing\",\"timestamp\":\"2026-12-23 14:43:23.00 +0100\",\"bug_type\":\"309\"}\n{\"pid\":1}"
+        let survived = "{\"app_name\":\"Agent\",\"timestamp\":\"2026-12-23 14:43:23.00 +0100\",\"bug_type\":\"309\",\"is_simulated\":1}\n{\"pid\":2}"
         let kills = "{\"timestamp\":\"2026-12-23 14:43:23.00 +0100\",\"bug_type\":\"298\"}\n"
             + "{\"processes\":[{\"name\":\"Big\",\"reason\":\"per-process-limit\"},{\"name\":\"Small\"}]}"
         let other = "{\"timestamp\":\"2026-12-23 14:43:23.00 +0100\",\"bug_type\":\"1\"}\n{}"
-        let incidents = [crash, kills, other, "junk"].flatMap { CrashReports.parse(Data($0.utf8)) }
+        let incidents = [crash, survived, kills, other, "junk"].flatMap { CrashReports.parse(Data($0.utf8)) }
         #expect(incidents.map(\.program) == ["Thing", "Big"])
         #expect(incidents.map(\.kind) == [.crash, .lowMemory])
         #expect(CrashReports.summary(of: "Thing", in: incidents) == "1 crash report in the last 7 days")
-        #expect(CrashReports.summary(of: "Big", in: incidents) == "stopped 1 time for low memory in the last 7 days")
+        #expect(CrashReports.summary(of: "Big", in: incidents) == "stopped 1 time by macOS over memory use in the last 7 days")
         #expect(CrashReports.summary(of: "Small", in: incidents) == nil)
     }
 }
