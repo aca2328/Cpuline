@@ -129,12 +129,14 @@ enum ServiceState: Int, Sendable {
 enum ServiceOrigin: String, Sendable {
     case apple = "Apple", app = "App", thirdParty = "Third-party"
 
-    /// By location, which only Apple can write to, before the label, which
-    /// anyone can choose.
+    /// By location, which only Apple or an administrator can write to, before
+    /// the label, which anyone can choose.
     init(path: String?, program: String?, label: String) {
-        let appleFolders = ["/System/", "/Library/Apple/", "/usr/libexec/", "/usr/sbin/", "/usr/bin/", "/sbin/", "/bin/"]
+        // The last one is Xcode's, for the simulators.
+        let ownFolders = ["/System/", "/Library/Apple/", "/Library/Developer/PrivateFrameworks/"]
+        let appleFolders = ownFolders + ["/usr/libexec/", "/usr/sbin/", "/usr/bin/", "/sbin/", "/bin/"]
         if let path {
-            if path.hasPrefix("/System/") || path.hasPrefix("/Library/Apple/") {
+            if ownFolders.contains(where: path.hasPrefix) {
                 self = .apple
             } else {
                 self = path.contains(".app/") ? .app : .thirdParty
@@ -231,6 +233,7 @@ struct ServiceEntry: Equatable, Sendable {
         switch lastExit {
         case "-": return ""
         case "(jt)": return "Jetsam"
+        case "(pe)": return "Idle exit"  // JETSAM_REASON_MEMORY_IDLE_EXIT
         default:
             guard let code = Int(lastExit), code < 0 else { return lastExit }
             let names = [1: "SIGHUP", 2: "SIGINT", 3: "SIGQUIT", 4: "SIGILL", 5: "SIGTRAP", 6: "SIGABRT",

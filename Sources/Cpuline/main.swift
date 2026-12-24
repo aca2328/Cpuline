@@ -32,6 +32,11 @@ final class CommandRunner {
             }
         }
 
+        // Not `waitUntilExit`: it can sleep about 70 ms after a quick command
+        // has ended, which adds up over the service list's 250 or so runs.
+        let exited = DispatchSemaphore(value: 0)
+        process.terminationHandler = { _ in exited.signal() }
+
         do {
             try process.run()
         } catch {
@@ -43,7 +48,7 @@ final class CommandRunner {
         // ps can reach) would otherwise block the child forever.
         let outData = output.fileHandleForReading.readDataToEndOfFile()
         let errData = error.fileHandleForReading.readDataToEndOfFile()
-        process.waitUntilExit()
+        exited.wait()
         timeoutWork.cancel()
 
         lock.lock()
@@ -693,9 +698,9 @@ enum TopColumn: Int, CaseIterable, Sendable {
     /// with room in each header for the sort arrow.
     var width: CGFloat {
         switch self {
-        case .category: 100
+        case .category: 120  // fits "Background (99)" in bold
         case .pid, .ppid, .threads, .ipc: 55
-        case .command: 170
+        case .command: 150
         case .cpu, .compressed, .switchRate, .limits: 65
         case .time, .idleWakeups: 75
         case .ports: 70

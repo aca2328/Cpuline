@@ -125,6 +125,7 @@ struct ServiceTests {
         #expect(ServiceEntry.exitText("-11") == "SIGSEGV")
         #expect(ServiceEntry.exitText("-31") == "signal 31")
         #expect(ServiceEntry.exitText("(jt)") == "Jetsam")
+        #expect(ServiceEntry.exitText("(pe)") == "Idle exit")
         #expect(["1", "-11", "-6"].allSatisfy(ServiceEntry.isFailure))
         #expect(!["-", "0", "-9", "-15", "(jt)"].contains(where: ServiceEntry.isFailure))
     }
@@ -134,6 +135,7 @@ struct ServiceTests {
         #expect(ServiceOrigin(path: "/Users/a/Library/LaunchAgents/x.plist", program: "/bin/sh", label: "com.apple.fake") == .thirdParty)
         #expect(ServiceOrigin(path: nil, program: "/usr/libexec/x", label: "x") == .apple)
         #expect(ServiceOrigin(path: nil, program: nil, label: "com.apple.x") == .apple)
+        #expect(ServiceOrigin(path: "/Library/Developer/PrivateFrameworks/x.xpc", program: nil, label: "x") == .apple)
     }
 
     // MARK: - List

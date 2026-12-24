@@ -38,7 +38,7 @@ enum ServiceColumn: Int, CaseIterable, Sendable {
         case .label: "The name launchd knows the service by."
         case .state: "Failed: not running, and its last run ended with an error code or a crash. Idle: loaded and waiting for something to start it. Not loaded: installed, but launchd isn't managing it in this session."
         case .pid: "Process ID, while running."
-        case .lastExit: "How the previous run ended: 0 is success, another number an error code, SIG… the signal that stopped it, Jetsam a kill by macOS, usually to free memory. Blank if it never exited. A running service can show an old one."
+        case .lastExit: "How the previous run ended: 0 is success, another number an error code, SIG… the signal that stopped it, Jetsam a kill by macOS, usually to free memory, Idle exit a stop by macOS because it was idle. Blank if it never exited. A running service can show an old one."
         case .kind: "Daemons run for the whole Mac, agents for the logged-in user."
         case .starts: "What makes macOS start it, from its plist."
         case .cpu: "CPU use of the service's own process, as in the process list: 100% is one full core."
@@ -138,6 +138,8 @@ final class ServiceTableController: NSObject, NSTableViewDataSource, NSTableView
             let tableColumn = NSTableColumn(identifier: NSUserInterfaceItemIdentifier(String(column.rawValue)))
             tableColumn.title = column.title
             tableColumn.width = column.width
+            // Otherwise a narrow window squeezes the last column to nothing.
+            if column == .program { tableColumn.minWidth = 150 }
             tableColumn.headerCell.alignment = column.isText ? .left : .right
             tableColumn.headerToolTip = column.help
             tableColumn.sortDescriptorPrototype = NSSortDescriptor(key: String(column.rawValue), ascending: column.isText)

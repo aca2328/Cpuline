@@ -52,7 +52,7 @@ The dashboard's **Services** tab lists the services macOS starts in the backgrou
 | SERVICE | The name launchd knows it by |
 | STATE | **Failed**: not running, and its last run ended with an error code or a crash. **Running**. **Idle**: loaded, waiting for something to start it. **Disabled**. **Not loaded**: installed, but not managed by launchd in this session |
 | PID | Process ID, while running |
-| LAST EXIT | How the previous run ended: 0 is success, another number an error code, `SIG…` a signal, `Jetsam` a kill by macOS, usually to free memory. Blank if it never exited |
+| LAST EXIT | How the previous run ended: 0 is success, another number an error code, `SIG…` a signal, `Jetsam` a kill by macOS, usually to free memory, `Idle exit` a stop by macOS because it was idle. Blank if it never exited |
 | TYPE | Daemons run for the whole Mac, agents for the logged-in user |
 | STARTS | What makes macOS start it |
 | %CPU, MEM | Of the service's own process, without its helpers |
