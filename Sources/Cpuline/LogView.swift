@@ -273,19 +273,21 @@ final class LogTableController: NSObject, NSTableViewDataSource, NSTableViewDele
     static func sorted(_ events: [LogEvent], by descriptor: NSSortDescriptor?) -> [LogEvent] {
         guard let descriptor, let column = descriptor.key.flatMap(Int.init).flatMap(LogColumn.init(rawValue:)) else { return events }
         func isNewer(_ a: LogEvent, _ b: LogEvent) -> Bool { a.time == b.time ? a.id > b.id : a.time > b.time }
-        return events.sorted { a, b in
-            let order: ComparisonResult
+        // A localized comparison of every pair would freeze the window in long lists.
+        let keys = column == .time || column == .pid ? [] : events.map { column.text(of: $0).lowercased() }
+        return events.indices.sorted { i, j in
+            let (a, b) = (events[i], events[j])
             switch column {
             case .time:
                 return descriptor.ascending ? isNewer(b, a) : isNewer(a, b)
             case .pid:
-                order = a.pid < b.pid ? .orderedAscending : (a.pid > b.pid ? .orderedDescending : .orderedSame)
+                if a.pid == b.pid { return isNewer(a, b) }
+                return (a.pid < b.pid) == descriptor.ascending
             default:
-                order = column.text(of: a).localizedCaseInsensitiveCompare(column.text(of: b))
+                if keys[i] == keys[j] { return isNewer(a, b) }
+                return (keys[i] < keys[j]) == descriptor.ascending
             }
-            if order == .orderedSame { return isNewer(a, b) }
-            return descriptor.ascending ? order == .orderedAscending : order == .orderedDescending
-        }
+        }.map { events[$0] }
     }
 
     func numberOfRows(in tableView: NSTableView) -> Int { listed.count }
