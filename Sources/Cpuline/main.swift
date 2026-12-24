@@ -396,6 +396,7 @@ struct Snapshot: Sendable {
     let cores: [CoreUsage]
     let gpuUtilization: Double?
     let gpuMemory: Double?
+    let memory: MemoryStats?
     let load: [Double]
     let uptime: TimeInterval
     let detail: Detail?
@@ -587,6 +588,7 @@ final class SystemSampler: @unchecked Sendable {
                         cores: zip(previousTicks, ticks).map(CoreUsage.between),
                         gpuUtilization: gpu.utilization,
                         gpuMemory: gpu.memory,
+                        memory: MemoryStats.read(),
                         load: Self.readLoad(),
                         uptime: Self.readUptime(),
                         detail: detailed ? readDetail(at: time) : nil)
@@ -649,7 +651,7 @@ final class SystemSampler: @unchecked Sendable {
 
 /// The process list's columns, in display order.
 enum TopColumn: Int, CaseIterable, Sendable {
-    case category, pid, command, cpu, ipc, time, threads, ports, memory, compressed, ppid, state, idleWakeups
+    case category, pid, command, cpu, ipc, time, threads, ports, memory, compressed, growth, ppid, state, idleWakeups
     case switchRate, faultRate, pageinRate, limits, user
 
     /// The `top -stats` key; nil for columns worked out from other values.
@@ -667,7 +669,7 @@ enum TopColumn: Int, CaseIterable, Sendable {
         case .state: "state"
         case .idleWakeups: "idlew"
         case .user: "user"
-        case .category, .ipc, .switchRate, .faultRate, .pageinRate, .limits: nil
+        case .category, .ipc, .growth, .switchRate, .faultRate, .pageinRate, .limits: nil
         }
     }
 
@@ -683,6 +685,7 @@ enum TopColumn: Int, CaseIterable, Sendable {
         case .ports: "#PORTS"
         case .memory: "MEM"
         case .compressed: "CMPRS"
+        case .growth: "GROWTH"
         case .ppid: "PPID"
         case .state: "STATE"
         case .idleWakeups: "IDLEW"
@@ -700,12 +703,11 @@ enum TopColumn: Int, CaseIterable, Sendable {
         switch self {
         case .category: 120  // fits "Background (99)" in bold
         case .pid, .ppid, .threads, .ipc: 55
-        case .command: 150
-        case .cpu, .compressed, .switchRate, .limits: 65
-        case .time, .idleWakeups: 75
-        case .ports: 70
-        case .memory, .state, .faultRate, .pageinRate: 60
-        case .user: 80
+        case .command: 145
+        case .cpu: 55
+        case .compressed, .growth, .idleWakeups: 65
+        case .time, .user: 70
+        case .ports, .memory, .state, .switchRate, .faultRate, .pageinRate, .limits: 60
         }
     }
 
@@ -722,6 +724,7 @@ enum TopColumn: Int, CaseIterable, Sendable {
         case .ports: "Mach ports the process holds. A count that keeps growing can mean a leak."
         case .memory: "Memory use, as top reports it. Includes compressed memory."
         case .compressed: "How much of the process's memory macOS has compressed to save space."
+        case .growth: "How much MEM changed since the window opened, or since the process appeared after that. One that keeps growing may have a leak."
         case .ppid: "The parent process's ID."
         case .state: "Running, sleeping, stuck, and so on."
         case .idleWakeups: "Times the process woke the CPU from idle. High counts cost battery."
@@ -750,6 +753,7 @@ enum TopColumn: Int, CaseIterable, Sendable {
         // How many limits, so marked programs sort ahead of the blank majority.
         case .limits: Double(text.split(separator: " ").count)
         case .memory, .compressed: Self.bytes(text)
+        case .growth: text.hasPrefix("-") ? -Self.bytes(String(text.dropFirst())) : Self.bytes(String(text.drop { $0 == "+" }))
         case .time: Self.seconds(text)
         // `#TH` can read "722/10" (threads/running); the leading number counts.
         default: Double(text.prefix { $0 != "/" }.replacingOccurrences(of: ",", with: ".")) ?? 0
@@ -759,7 +763,7 @@ enum TopColumn: Int, CaseIterable, Sendable {
     /// A category's total for this column; nil where adding up means nothing.
     func total(of rows: [TopProcess]) -> Double? {
         switch self {
-        case .cpu, .threads, .ports, .memory, .compressed, .switchRate, .faultRate, .pageinRate:
+        case .cpu, .threads, .ports, .memory, .compressed, .growth, .switchRate, .faultRate, .pageinRate:
             rows.reduce(0) { $0 + $1.sortValues[rawValue] }
         case .ipc: ListMetric.ipc.value(in: rows)
         default: nil
@@ -772,6 +776,7 @@ enum TopColumn: Int, CaseIterable, Sendable {
         switch self {
         case .cpu: return String(format: "%.1f", total)
         case .ipc: return String(format: "%.2f", total)
+        case .growth: return Format.signedBytes(total)
         case .memory, .compressed:
             let gibibytes = total / 1_073_741_824
             return gibibytes >= 1 ? String(format: "%.1fG", gibibytes) : "\(Int((total / 1_048_576).rounded()))M"
@@ -1777,6 +1782,10 @@ final class ProcessTableController: NSObject, NSOutlineViewDataSource, NSOutline
         }
     }
     private var closedWhileFiltering = Set<String>()
+    /// Called with the newly selected process, or nil when none is.
+    var onSelect: ((TopProcess?) -> Void)?
+    private var reportedPID: Int?
+    private var isReloading = false
 
     override init() {
         super.init()
@@ -1813,6 +1822,12 @@ final class ProcessTableController: NSObject, NSOutlineViewDataSource, NSOutline
     }
 
     private func reload() {
+        // Reloading briefly loses the selection.
+        isReloading = true
+        defer {
+            isReloading = false
+            reportSelection()
+        }
         let selected = table.item(atRow: table.selectedRow)
         let selectedPID = (selected as? ProcessRowItem)?.process.pid
         // Reloading an outline view returns it to the top.
@@ -1848,6 +1863,18 @@ final class ProcessTableController: NSObject, NSOutlineViewDataSource, NSOutline
             scrollView.contentView.scroll(to: scrollOrigin)
             scrollView.reflectScrolledClipView(scrollView.contentView)
         }
+    }
+
+    private func reportSelection() {
+        guard !isReloading else { return }
+        let process = (table.item(atRow: table.selectedRow) as? ProcessRowItem)?.process
+        guard process?.pid != reportedPID else { return }
+        reportedPID = process?.pid
+        onSelect?(process)
+    }
+
+    func outlineViewSelectionDidChange(_ notification: Notification) {
+        reportSelection()
     }
 
     /// The listed processes in display order, including those in closed categories.
@@ -2027,6 +2054,12 @@ final class DashboardController: NSObject, NSApplicationDelegate, NSPopoverDeleg
     private let processTable = ProcessTableController()
     private let topStream = TopStream()
     private let processScroll = NSScrollView()
+    private let processStack = NSStackView()
+    private let processDetails = ProcessDetailsView()
+    private var processesByPID: [Int: TopProcess] = [:]
+    private var incidents: [CrashReports.Incident] = []
+    private var memoryGrowth = MemoryGrowth()
+    private let memoryBar = MemoryBarView()
     private let serviceTable = ServiceTableController()
     private let serviceScroll = NSScrollView()
     private let serviceReader = ServiceReader()
@@ -2159,6 +2192,7 @@ final class DashboardController: NSObject, NSApplicationDelegate, NSPopoverDeleg
         breakGraphLines()
         Task {
             limitMarks = await Task.detached { ResourceReports.load() }.value
+            incidents = await Task.detached { CrashReports.load() }.value
         }
         topStream.start(onSample: { sample in
             Task { @MainActor in self.show(sample) }
@@ -2174,6 +2208,8 @@ final class DashboardController: NSObject, NSApplicationDelegate, NSPopoverDeleg
         for index in processes.indices {
             processes[index].set(.limits, limitMarks[processes[index][.command]] ?? "")
         }
+        memoryGrowth.update(&processes)
+        processesByPID = Dictionary(processes.map { ($0.pid, $0) }, uniquingKeysWith: { _, last in last })
         processTable.show(processes)
         serviceTable.update(processes)
         tabsWithData.insert(.processes)
@@ -2185,6 +2221,29 @@ final class DashboardController: NSObject, NSApplicationDelegate, NSPopoverDeleg
             .filter { $0.hasPrefix("Processes:") || $0.hasPrefix("PhysMem:") }
             .map { $0.trimmingCharacters(in: .whitespaces) }
             .joined(separator: "   "), for: .processes)
+    }
+
+    /// Fills the panel under the list, first with what's known already.
+    private func showDetails(of process: TopProcess?) {
+        processDetails.isHidden = process == nil
+        guard let process else { return processDetails.clear() }
+        let pid = process.pid
+        let ancestors = ProcessDetails.ancestors(of: pid, in: processesByPID)
+        processDetails.begin(process, ancestors: ancestors)
+        let family = [pid] + ancestors.map(\.pid)
+        let crashes = CrashReports.summary(of: process[.command], in: incidents)
+        let reader = serviceReader
+        serviceQueue.async {
+            let details = ProcessDetails.load(pid: pid)
+            let labels = reader.labels()
+            // Its own service, or else the one whose process started it.
+            let service = family.lazy.compactMap { labels[$0] }.first
+            Task { @MainActor in
+                // Another one may have been selected meanwhile.
+                guard self.processDetails.pid == pid else { return }
+                self.processDetails.show(details, service: service, crashes: crashes)
+            }
+        }
     }
 
     /// Reads the services now and then every 10 seconds, while their tab is on
@@ -2334,7 +2393,7 @@ final class DashboardController: NSObject, NSApplicationDelegate, NSPopoverDeleg
     /// Matches the controls and the visible list to the current tab.
     private func showTab() {
         tabControl.selectedSegment = tab.rawValue
-        processScroll.isHidden = tab != .processes
+        processStack.isHidden = tab != .processes
         serviceScroll.isHidden = tab != .services
         appleCheckbox.isHidden = tab != .services
         logStack.isHidden = tab != .logs
@@ -2520,6 +2579,13 @@ final class DashboardController: NSObject, NSApplicationDelegate, NSPopoverDeleg
             scroll.borderType = .bezelBorder
             scroll.appearance = NSAppearance(named: .darkAqua)
         }
+        processStack.orientation = .vertical
+        processStack.spacing = 8
+        processStack.addArrangedSubview(processScroll)
+        processStack.addArrangedSubview(processDetails)
+        processDetails.isHidden = true
+        processTable.onSelect = { [weak self] in self?.showDetails(of: $0) }
+
         logStack.orientation = .vertical
         logStack.spacing = 8
         logStack.addArrangedSubview(logTable.chart)
@@ -2536,8 +2602,9 @@ final class DashboardController: NSObject, NSApplicationDelegate, NSPopoverDeleg
         showTab()
 
         root.addArrangedSubview(graphRow)
+        root.addArrangedSubview(memoryBar)
         root.addArrangedSubview(listBar)
-        root.addArrangedSubview(processScroll)
+        root.addArrangedSubview(processStack)
         root.addArrangedSubview(serviceScroll)
         root.addArrangedSubview(logStack)
         root.addArrangedSubview(footerLabel)
@@ -2554,8 +2621,13 @@ final class DashboardController: NSObject, NSApplicationDelegate, NSPopoverDeleg
             graphRow.heightAnchor.constraint(equalToConstant: 170),
             listBar.widthAnchor.constraint(equalTo: root.widthAnchor, constant: -32),
             filterField.widthAnchor.constraint(equalToConstant: 200),
-            processScroll.widthAnchor.constraint(equalTo: listBar.widthAnchor),
-            processScroll.heightAnchor.constraint(greaterThanOrEqualToConstant: 240),
+            memoryBar.widthAnchor.constraint(equalTo: listBar.widthAnchor),
+            memoryBar.heightAnchor.constraint(equalToConstant: 48),
+            processStack.widthAnchor.constraint(equalTo: listBar.widthAnchor),
+            processScroll.widthAnchor.constraint(equalTo: processStack.widthAnchor),
+            processScroll.heightAnchor.constraint(greaterThanOrEqualToConstant: 150),
+            processDetails.widthAnchor.constraint(equalTo: processStack.widthAnchor),
+            processDetails.heightAnchor.constraint(equalToConstant: 86),
             serviceScroll.widthAnchor.constraint(equalTo: listBar.widthAnchor),
             serviceScroll.heightAnchor.constraint(greaterThanOrEqualToConstant: 240),
             logStack.widthAnchor.constraint(equalTo: listBar.widthAnchor),
@@ -2612,6 +2684,7 @@ final class DashboardController: NSObject, NSApplicationDelegate, NSPopoverDeleg
         if panel.history.count > CPUPanelView.historyLength { panel.history.removeFirst() }
         if let detail = snapshot.detail { panel.detail = detail }
         if popover.isShown { panel.needsDisplay = true }
+        if let memory = snapshot.memory, window.isVisible { memoryBar.show(memory, at: snapshot.time) }
 
         footerLabel.stringValue = "Total: \(Format.percent(cpu.total))   User: \(Format.percent(cpu.user))   System: \(Format.percent(cpu.system))   Load: \(Format.load(snapshot.load))   Uptime: \(Format.uptime(seconds: snapshot.uptime))"
         panel.setAccessibilityLabel(footerLabel.stringValue)
@@ -2714,6 +2787,7 @@ final class DashboardController: NSObject, NSApplicationDelegate, NSPopoverDeleg
         isLogRead = false
         logTable.begin(logTable.query)
         tabsWithData.remove(.logs)
+        memoryGrowth = MemoryGrowth()
     }
 
     func popoverDidClose(_ notification: Notification) {

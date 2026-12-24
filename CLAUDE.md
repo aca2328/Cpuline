@@ -17,6 +17,8 @@ Mostly one file, `Sources/Cpuline/main.swift`; newer features get their own file
 - `Export.swift` — `ExportTable` turns a list into CSV or JSON; pure and unit-tested
 - `Services.swift` — `ServiceReader` joins `launchctl print` output (`LaunchctlStatus`) with launchd plists (`ServicePlist`) into `ServiceEntry`s; everything but the reader is pure and unit-tested. `ServiceTable.swift` shows them, with CPU and memory from the latest `top` sample by PID
 - `Logs.swift` — `LogStream` runs `/usr/bin/log` for a `LogQuery` and parses its ndjson into `LogEvent`s off the main thread; `LogHistogram` counts them for the chart. All but `LogStream` is pure and unit-tested. `LogView.swift` has the chart, the list, and the other lists' "Show Logs" menu
+- `Memory.swift` — `MemoryStats` (from `host_statistics64`, `vm.swapusage` and the pressure sysctl), `MemoryBarView`, and `MemoryGrowth` for the GROWTH column
+- `Details.swift` — the panel under the process list: `ProcessDetails` (from `ps`), `CrashReports` (`.ips` files), `ProcessDetailsView`
 - `CoreUsage`, `CoreGroup`, `ProcessParser`, `Format`, `GPUClock` — pure logic, unit-tested
 - `SystemSampler` — produces a `Snapshot` per second on one serial queue: `host_processor_info` ticks, `IOAccelerator` `PerformanceStatistics`, `getloadavg`, `kern.boottime`. While the popover is open it adds `Snapshot.Detail`: `/bin/ps`, `GPUClockReader` (private libIOReport), `TemperatureReader` (private IOHIDEventSystemClient)
 - `ListMetric` — the window's six graphs, as whole-system totals of the list's columns; pure and unit-tested
@@ -52,11 +54,14 @@ Mostly one file, `Sources/Cpuline/main.swift`; newer features get their own file
 - Filtering opens every category without saving that to `openCategories`; `closedWhileFiltering` holds the ones the user closes meanwhile.
 - `launchctl print` output is documented as not an API. The parser skips lines it doesn't know, and no services section at all means unknown states, not an empty list. Its second column is the *last* exit, so running services can show an error. `-9`, `-15`, `(jt)` (Jetsam) and `(pe)` (idle exit) are normal for idle services, so they don't count as failures. The `disabled services` section lists overrides, mostly `enabled`.
 - About 130 loaded labels have no plist in the usual folders. `ServiceReader` asks `launchctl print <domain>/<label>` for each one's path once and remembers it. `application.*` labels are just open apps and are left out.
-- Service arguments aren't shown or exported: they can contain passwords or tokens.
+- Arguments are never exported, as they can contain passwords or tokens. The process details panel shows them, on screen only; the service list doesn't.
 - The process category for `/Library` programs was titled "Services" up to v1.0.7; `openCategories` is mapped to "Background" when read.
 - Log volume, measured on an M4: the last hour of errors and faults is ~42,000 events (2.2 s, 48 MB of JSON); 24 hours took 62 s and 1.5 GB, so there's no longer period than an hour. All levels is ~77,000 events per 5 minutes, hence `LogQuery.isTooLarge`. Always go through `LogStream`, not `CommandRunner`, which keeps the whole output in memory.
 - `log stream` with a predicate prints a plain-text header line, and `log show` ends with a JSON line that isn't an event; `LogEvent.init(line:)` skips both. `OSLogStore.local()` isn't used because it needs an entitlement.
 - `LogEvent.id` is only for ordering and keeping the selection. Closing the window drops the events.
+- In `vm_statistics64`, `external_page_count` includes the speculative pages that `free_count` also counts, so `MemoryStats` subtracts them from free. Checked against `vm_stat`: active + inactive + speculative equals file-backed + anonymous.
+- The process list's columns just fit 1405 pt. A new one needs the width taken from others.
+- The details panel asks `ps` for `etime`, not `lstart`, whose format follows the locale.
 - Popover layout: `preferredContentSize = fittingSize` is required or the side margins collapse.
 - Updates: running copies only check at launch and daily (a failed check retries hourly), so restart the app to see a new release immediately. A bug in the update path can't be fixed by an update; affected copies need a manual install.
 - `SMAppService.mainApp.status` can report `.notFound` rather than `.notRegistered` for ad-hoc signed bundles, so don't gate on `== .notRegistered`.

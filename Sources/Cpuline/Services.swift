@@ -273,6 +273,14 @@ final class ServiceReader: @unchecked Sendable {
         return ServiceList(entries: entries, hasStates: system != nil && agents != nil)
     }
 
+    /// The running services' labels by PID.
+    func labels() -> [Int: String] {
+        let user = getuid()
+        let jobs = ["system", "gui/\(user)", "user/\(user)"].flatMap { status(of: $0)?.jobs ?? [] }
+        let running = jobs.compactMap { job in job.pid.map { ($0, job.label) } }
+        return Dictionary(running.filter { !ServiceEntry.isRunningApp($0.1) }, uniquingKeysWith: { first, _ in first })
+    }
+
     private func launchctl(_ target: String) -> String? {
         guard case .success(let text) = CommandRunner.run("/bin/launchctl", ["print", target], timeout: 5) else { return nil }
         return text
