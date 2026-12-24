@@ -11,7 +11,7 @@ Native macOS menu bar app that tracks CPU usage on your Mac, with GPU, load, and
   - **Processes**: the three busiest, as a percentage of all cores. Helpers count toward their app, and OS binaries are grouped as "macOS".
   - **GPU**: display refresh rate, then rings for usage, memory, temperature, and clock.
   - **Load and uptime**: the 1, 5, and 15 minute load averages, and time since boot.
-- **Dashboard window**: a detailed process list like the `top` command, under six small scrolling neon graphs (60 s of history) of the list's totals: %CPU, IPC, MEM, CSW/S, FLT/S, and PIN/S. Each has its own scale from zero, shown beside it, and fills only while the window is on screen, with a gap for any time it wasn't. MEM adds up the column, which counts compressed memory, so it can exceed the physical memory in use. CSW/S leaves out `kernel_task`, as in the list. The menu bar popover still shows User, System, each core type, and GPU. Closing the window keeps the app running in the menu bar. Two more tabs show the Mac's background services and its system log.
+- **Dashboard window**: a detailed process list like the `top` command, under six small scrolling neon graphs (60 s of history) of the list's totals: %CPU, IPC, MEM, CSW/S, FLT/S, and PIN/S. Each has its own scale from zero, shown beside it, and fills only while the window is on screen, with a gap for any time it wasn't. MEM adds up the column, which counts compressed memory, so it can exceed the physical memory in use. CSW/S leaves out `kernel_task`, as in the list. The menu bar popover still shows User, System, each core type, and GPU. A bar under the graphs shows where the memory went, swap, and memory pressure. Closing the window keeps the app running in the menu bar. Two more tabs show the Mac's background services and its system log.
 
 ## Process list
 
@@ -30,6 +30,7 @@ Every row is colored on one neon scale, from dim green through bright yellow to 
 | #TH | Threads, with the number running after a slash when any are |
 | #PORTS | Mach ports |
 | MEM, CMPRS | Memory use and compressed memory, as `top` reports them |
+| GROWTH | How much MEM changed since the window opened, or since the process appeared after that. One that keeps growing may have a leak |
 | STATE | Running, sleeping, stuck, and so on |
 | IDLEW | Times the process woke the CPU from idle |
 | CSW/S | Context switches per second. Blank for `kernel_task`, whose total has reached `top`'s maximum |
@@ -37,11 +38,26 @@ Every row is colored on one neon scale, from dim green through bright yellow to 
 | LIMIT | `CPU` or `Disk` if macOS reported a program of this name over its CPU or disk write limit in the last 7 days, read when the list starts. The full reports are in Console, under Diagnostic Reports |
 | USER | Owner |
 
+Select a process to see its command line, when it started, which processes started it, the service it belongs to, and how often it crashed or was stopped by macOS over its memory use in the last 7 days. The command line can contain passwords or tokens, so it's never exported.
+
 Type in **Filter processes** to show only matching ones: part of a name, category, or user, or a whole PID. The graphs keep showing the whole Mac.
 
 **Export** saves the list as CSV or JSON, with the current filter and sort order. It includes processes in closed categories. Memory is in bytes, CPU time in seconds, and a value that isn't known is left empty. In CSV, a name that looks like a spreadsheet formula gets a leading apostrophe.
 
 There is deliberately no POWER column. In `top` it matched %CPU in every test here, although a background process at about 100% used about 50 times less energy than a normal one. The values come from `/usr/bin/top`, which runs only while the window is on screen and appears in the list itself. The popover's process percentages are a share of all cores, so a process at 90% here reads 9% there on a 10-core Mac.
+
+## Memory bar
+
+| Part | Meaning |
+|---|---|
+| App | Memory programs are using |
+| Wired | Memory macOS can't move or compress |
+| Compressed | What idle memory was squeezed into |
+| Cached | Files kept for speed, given back when needed |
+| Swap | Memory moved to disk, with how much moves in and out per second |
+| Pressure | macOS's own verdict: Normal, Warning, or Critical |
+
+Little free memory by itself is fine. Steady swapping, or pressure above Normal, means the Mac is short of memory. The parts add up to slightly less than the installed memory, as some is set aside before macOS counts it.
 
 ## Service list
 

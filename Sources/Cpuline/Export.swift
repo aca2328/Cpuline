@@ -117,6 +117,7 @@ extension TopColumn {
         case .ports: "ports"
         case .memory: "memory_bytes"
         case .compressed: "compressed_bytes"
+        case .growth: "memory_growth_bytes"
         case .ppid: "ppid"
         case .state: "state"
         case .idleWakeups: "idle_wakeups"
