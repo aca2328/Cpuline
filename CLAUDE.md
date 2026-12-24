@@ -16,6 +16,7 @@ Native macOS menu bar app (AppKit, Swift 6) tracking CPU usage per core, top pro
 Mostly one file, `Sources/Cpuline/main.swift`; newer features get their own file beside it.
 - `Export.swift` — `ExportTable` turns a list into CSV or JSON; pure and unit-tested
 - `Services.swift` — `ServiceReader` joins `launchctl print` output (`LaunchctlStatus`) with launchd plists (`ServicePlist`) into `ServiceEntry`s; everything but the reader is pure and unit-tested. `ServiceTable.swift` shows them, with CPU and memory from the latest `top` sample by PID
+- `Logs.swift` — `LogStream` runs `/usr/bin/log` for a `LogQuery` and parses its ndjson into `LogEvent`s off the main thread; `LogHistogram` counts them for the chart. All but `LogStream` is pure and unit-tested. `LogView.swift` has the chart, the list, and the other lists' "Show Logs" menu
 - `CoreUsage`, `CoreGroup`, `ProcessParser`, `Format`, `GPUClock` — pure logic, unit-tested
 - `SystemSampler` — produces a `Snapshot` per second on one serial queue: `host_processor_info` ticks, `IOAccelerator` `PerformanceStatistics`, `getloadavg`, `kern.boottime`. While the popover is open it adds `Snapshot.Detail`: `/bin/ps`, `GPUClockReader` (private libIOReport), `TemperatureReader` (private IOHIDEventSystemClient)
 - `ListMetric` — the window's six graphs, as whole-system totals of the list's columns; pure and unit-tested
@@ -47,12 +48,15 @@ Mostly one file, `Sources/Cpuline/main.swift`; newer features get their own file
 - `run.sh` does `git pull origin HEAD` + `rm -rf .build` before building — don't run it with uncommitted local changes you want to keep.
 - The graph is time-based: samples are timestamped on arrival, and a 20 fps timer only advances `MetricGraphView.now`. The right edge deliberately shows `now - displayDelay` (3s, over top's ~2.09s interval) so the newest segment sits between known samples and never reshapes — keep `displayDelay` above the sample interval.
 - Performance: no `setShadow` blur in per-frame drawing — CG computes it with a CPU convolution every frame; the neon glow is layered translucent strokes instead. The frame timer only runs while the dashboard is visible (`startFrameTimer`/`stopFrameTimerIfIdle`, driven by occlusion, which also stops `TopStream`), the popover redraws once per sample, the dashboard window is created with `defer: true` and drops its layer contents on close, and the status item image is only rebuilt when its color changes — keep all of these.
-- Exported column names (`exportName` in `TopColumn` and `ServiceColumn`) are a public format: add new ones, never rename them.
+- Exported column names (`exportName` in `TopColumn` and `ServiceColumn`, and the logs' in `ExportTable(logs:)`) are a public format: add new ones, never rename them.
 - Filtering opens every category without saving that to `openCategories`; `closedWhileFiltering` holds the ones the user closes meanwhile.
 - `launchctl print` output is documented as not an API. The parser skips lines it doesn't know, and no services section at all means unknown states, not an empty list. Its second column is the *last* exit, so running services can show an error. `-9`, `-15`, `(jt)` (Jetsam) and `(pe)` (idle exit) are normal for idle services, so they don't count as failures. The `disabled services` section lists overrides, mostly `enabled`.
 - About 130 loaded labels have no plist in the usual folders. `ServiceReader` asks `launchctl print <domain>/<label>` for each one's path once and remembers it. `application.*` labels are just open apps and are left out.
 - Service arguments aren't shown or exported: they can contain passwords or tokens.
 - The process category for `/Library` programs was titled "Services" up to v1.0.7; `openCategories` is mapped to "Background" when read.
+- Log volume, measured on an M4: the last hour of errors and faults is ~42,000 events (2.2 s, 48 MB of JSON); 24 hours took 62 s and 1.5 GB, so there's no longer period than an hour. All levels is ~77,000 events per 5 minutes, hence `LogQuery.isTooLarge`. Always go through `LogStream`, not `CommandRunner`, which keeps the whole output in memory.
+- `log stream` with a predicate prints a plain-text header line, and `log show` ends with a JSON line that isn't an event; `LogEvent.init(line:)` skips both. `OSLogStore.local()` isn't used because it needs an entitlement.
+- `LogEvent.id` is only for ordering and keeping the selection. Closing the window drops the events.
 - Popover layout: `preferredContentSize = fittingSize` is required or the side margins collapse.
 - Updates: running copies only check at launch and daily (a failed check retries hourly), so restart the app to see a new release immediately. A bug in the update path can't be fixed by an update; affected copies need a manual install.
 - `SMAppService.mainApp.status` can report `.notFound` rather than `.notRegistered` for ad-hoc signed bundles, so don't gate on `== .notRegistered`.

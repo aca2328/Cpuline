@@ -11,7 +11,7 @@ Native macOS menu bar app that tracks CPU usage on your Mac, with GPU, load, and
   - **Processes**: the three busiest, as a percentage of all cores. Helpers count toward their app, and OS binaries are grouped as "macOS".
   - **GPU**: display refresh rate, then rings for usage, memory, temperature, and clock.
   - **Load and uptime**: the 1, 5, and 15 minute load averages, and time since boot.
-- **Dashboard window**: a detailed process list like the `top` command, under six small scrolling neon graphs (60 s of history) of the list's totals: %CPU, IPC, MEM, CSW/S, FLT/S, and PIN/S. Each has its own scale from zero, shown beside it, and fills only while the window is on screen, with a gap for any time it wasn't. MEM adds up the column, which counts compressed memory, so it can exceed the physical memory in use. CSW/S leaves out `kernel_task`, as in the list. The menu bar popover still shows User, System, each core type, and GPU. Closing the window keeps the app running in the menu bar. A second tab lists the Mac's background services.
+- **Dashboard window**: a detailed process list like the `top` command, under six small scrolling neon graphs (60 s of history) of the list's totals: %CPU, IPC, MEM, CSW/S, FLT/S, and PIN/S. Each has its own scale from zero, shown beside it, and fills only while the window is on screen, with a gap for any time it wasn't. MEM adds up the column, which counts compressed memory, so it can exceed the physical memory in use. CSW/S leaves out `kernel_task`, as in the list. The menu bar popover still shows User, System, each core type, and GPU. Closing the window keeps the app running in the menu bar. Two more tabs show the Mac's background services and its system log.
 
 ## Process list
 
@@ -60,6 +60,19 @@ The dashboard's **Services** tab lists the services macOS starts in the backgrou
 | PROGRAM | The program it runs. The export also has the path of its plist |
 
 States come from `launchctl print`, whose format Apple may change in any macOS release. If it can't be read, STATE shows `-` and the rest still works. No `sudo` is needed.
+
+## Logs
+
+The dashboard's **Logs** tab shows macOS's system log: a chart of events over time, stacked by level (green for default, yellow for errors, red for faults), above a list of the events. It starts with the last 5 minutes of errors and faults.
+
+- **Level**: errors and faults, faults only, or all levels. All levels is far more, so it only goes back 5 minutes.
+- **Period**: live, or the last 5 minutes, 15 minutes, or hour. Choose the same period again to read it anew. Live only runs while the tab is on screen.
+- **Chart**: click a bar to list only its events, and again to list all.
+- **Filter**: part of a message, process, subsystem, category, or level, or a whole PID.
+- **One program's logs**: right-click a process or service in the other tabs and choose **Show Logs**.
+- **Export**: saves the listed events as CSV, JSON Lines, or syslog text. Messages can contain file names, network addresses, and account names, so check a file before sharing it.
+
+Many errors are routine and harmless. The list keeps the newest 50,000 events, or 20,000 when live. macOS shows details it considers private as `<private>`. Reading the log needs an admin account, but no `sudo`.
 
 ## What the GPU values mean
 
