@@ -11,7 +11,7 @@ Native macOS menu bar app that tracks CPU usage on your Mac, with GPU, load, and
   - **Processes**: the three busiest, as a percentage of all cores. Helpers count toward their app, and OS binaries are grouped as "macOS".
   - **GPU**: display refresh rate, then rings for usage, memory, temperature, and clock.
   - **Load and uptime**: the 1, 5, and 15 minute load averages, and time since boot.
-- **Dashboard window**: a detailed process list like the `top` command, under six small scrolling neon graphs (60 s of history) of the list's totals: %CPU, IPC, MEM, CSW/S, FLT/S, and PIN/S. Each has its own scale from zero, shown beside it, and fills only while the window is on screen, with a gap for any time it wasn't. MEM adds up the column, which counts compressed memory, so it can exceed the physical memory in use. CSW/S leaves out `kernel_task`, as in the list. The menu bar popover still shows User, System, each core type, and GPU. Closing the window keeps the app running in the menu bar.
+- **Dashboard window**: a detailed process list like the `top` command, under six small scrolling neon graphs (60 s of history) of the list's totals: %CPU, IPC, MEM, CSW/S, FLT/S, and PIN/S. Each has its own scale from zero, shown beside it, and fills only while the window is on screen, with a gap for any time it wasn't. MEM adds up the column, which counts compressed memory, so it can exceed the physical memory in use. CSW/S leaves out `kernel_task`, as in the list. The menu bar popover still shows User, System, each core type, and GPU. Closing the window keeps the app running in the menu bar. A second tab lists the Mac's background services.
 
 ## Process list
 
@@ -21,7 +21,7 @@ Every row is colored on one neon scale, from dim green through bright yellow to 
 
 | Column | Meaning |
 |---|---|
-| CATEGORY | Apps, VMs, Services, CLI (command line tools), macOS, or Other, worked out from where the executable is |
+| CATEGORY | Apps, VMs, Background (programs in `/Library`), CLI (command line tools), macOS, or Other, worked out from where the executable is |
 | PID, PPID | Process ID and its parent's |
 | COMMAND | Executable name |
 | %CPU | As in `top`: 100% is one full core, so it can exceed 100% |
@@ -42,6 +42,24 @@ Type in **Filter processes** to show only matching ones: part of a name, categor
 **Export** saves the list as CSV or JSON, with the current filter and sort order. It includes processes in closed categories. Memory is in bytes, CPU time in seconds, and a value that isn't known is left empty. In CSV, a name that looks like a spreadsheet formula gets a leading apostrophe.
 
 There is deliberately no POWER column. In `top` it matched %CPU in every test here, although a background process at about 100% used about 50 times less energy than a normal one. The values come from `/usr/bin/top`, which runs only while the window is on screen and appears in the list itself. The popover's process percentages are a share of all cores, so a process at 90% here reads 9% there on a 10-core Mac.
+
+## Service list
+
+The dashboard's **Services** tab lists the services macOS starts in the background (launchd daemons and agents), running or not. It refreshes every 10 seconds while it's on screen, and CPU and memory every 2 seconds. Apple's own services are hidden until you tick **Show Apple**. The filter and **Export** work as in the process list. The tab only shows services: it can't start, stop, or disable them.
+
+| Column | Meaning |
+|---|---|
+| SERVICE | The name launchd knows it by |
+| STATE | **Failed**: not running, and its last run ended with an error code or a crash. **Running**. **Idle**: loaded, waiting for something to start it. **Disabled**. **Not loaded**: installed, but not managed by launchd in this session |
+| PID | Process ID, while running |
+| LAST EXIT | How the previous run ended: 0 is success, another number an error code, `SIG…` a signal, `Jetsam` a kill by macOS, usually to free memory, `Idle exit` a stop by macOS because it was idle. Blank if it never exited |
+| TYPE | Daemons run for the whole Mac, agents for the logged-in user |
+| STARTS | What makes macOS start it |
+| %CPU, MEM | Of the service's own process, without its helpers |
+| ORIGIN | Apple, App (registered from inside an app), or Third-party, worked out from where its files are |
+| PROGRAM | The program it runs. The export also has the path of its plist |
+
+States come from `launchctl print`, whose format Apple may change in any macOS release. If it can't be read, STATE shows `-` and the rest still works. No `sudo` is needed.
 
 ## What the GPU values mean
 
